@@ -1,0 +1,387 @@
+@import "tailwindcss";
+
+@theme {
+  --color-abyss: #07111f;
+  --color-deep: #0a1729;
+  --color-surface: #0d1f36;
+  --color-surface-2: #11294a;
+  --color-edge: #1c3a5e;
+  --color-sonic: #3ee9d6;
+  --color-sonic-soft: #8bf8ec;
+  --color-beacon: #5aa9ff;
+  --color-ink: #eaf6ff;
+  --color-muted: #8fb0cc;
+  --color-danger: #ff7d8a;
+  --color-success: #4ade9b;
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "SF Pro SC", "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+}
+
+:root {
+  color-scheme: dark;
+  --glow-sonic: rgba(62, 233, 214, 0.14);
+  --glow-beacon: rgba(90, 169, 255, 0.12);
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
+body {
+  margin: 0;
+  background-color: #07111f;
+  background-image:
+    radial-gradient(1100px 760px at 88% -12%, var(--glow-sonic), transparent 62%),
+    radial-gradient(920px 680px at -12% 16%, var(--glow-beacon), transparent 58%),
+    linear-gradient(180deg, #07111f 0%, #07111f 45%, #050b16 100%);
+  background-attachment: fixed;
+  color: #eaf6ff;
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-y: none;
+}
+
+::selection {
+  background: rgba(62, 233, 214, 0.3);
+  color: #ffffff;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(90, 169, 255, 0.35) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(90, 169, 255, 0.28);
+}
+
+:focus-visible {
+  outline: 2px solid #3ee9d6;
+  outline-offset: 3px;
+}
+
+@layer components {
+  .glass {
+    background:
+      linear-gradient(155deg, rgba(20, 47, 82, 0.62), rgba(9, 22, 39, 0.82));
+    border: 1px solid rgba(90, 169, 255, 0.14);
+    box-shadow:
+      0 28px 80px -40px rgba(0, 0, 0, 0.95),
+      inset 0 1px 0 rgba(255, 255, 255, 0.05);
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+  }
+
+  .glass-soft {
+    background: rgba(13, 31, 54, 0.55);
+    border: 1px solid rgba(90, 169, 255, 0.1);
+  }
+
+  .sonic-gradient {
+    background-image: linear-gradient(120deg, #5aa9ff 0%, #3ee9d6 55%, #8bf8ec 100%);
+  }
+
+  .btn-primary {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    border-radius: 1rem;
+    border: 1px solid rgba(139, 248, 236, 0.45);
+    background-image: linear-gradient(120deg, #5aa9ff 0%, #3ee9d6 58%, #8bf8ec 100%);
+    color: #04141a;
+    font-weight: 650;
+    letter-spacing: 0.01em;
+    box-shadow:
+      0 16px 38px -16px rgba(62, 233, 214, 0.65),
+      inset 0 1px 0 rgba(255, 255, 255, 0.5);
+    transition: transform 0.16s ease, box-shadow 0.16s ease, filter 0.16s ease;
+  }
+
+  .btn-primary:hover:not(:disabled) {
+    transform: translateY(-1px);
+    filter: brightness(1.04);
+    box-shadow:
+      0 20px 46px -18px rgba(62, 233, 214, 0.8),
+      inset 0 1px 0 rgba(255, 255, 255, 0.5);
+  }
+
+  .btn-primary:active:not(:disabled) {
+    transform: translateY(0);
+  }
+
+  .btn-primary:disabled {
+    cursor: not-allowed;
+    filter: grayscale(0.25) brightness(0.72);
+    box-shadow: none;
+    opacity: 0.7;
+  }
+
+  .btn-secondary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    border-radius: 1rem;
+    border: 1px solid rgba(90, 169, 255, 0.24);
+    background: rgba(17, 41, 74, 0.65);
+    color: #d9edff;
+    font-weight: 550;
+    transition: background 0.16s ease, border-color 0.16s ease, transform 0.16s ease;
+  }
+
+  .btn-secondary:hover:not(:disabled) {
+    background: rgba(25, 57, 100, 0.85);
+    border-color: rgba(62, 233, 214, 0.4);
+    transform: translateY(-1px);
+  }
+
+  .btn-secondary:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+  }
+
+  .btn-ghost {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.4rem;
+    border-radius: 0.85rem;
+    border: 1px solid transparent;
+    color: #9dbfdc;
+    transition: color 0.16s ease, background 0.16s ease, border-color 0.16s ease;
+  }
+
+  .btn-ghost:hover:not(:disabled) {
+    color: #eaf6ff;
+    background: rgba(90, 169, 255, 0.1);
+    border-color: rgba(90, 169, 255, 0.18);
+  }
+
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    border-radius: 999px;
+    border: 1px solid rgba(90, 169, 255, 0.2);
+    background: rgba(13, 31, 54, 0.7);
+    padding: 0.25rem 0.65rem;
+    font-size: 0.7rem;
+    line-height: 1.2;
+    color: #9dbfdc;
+    letter-spacing: 0.02em;
+  }
+
+  .field {
+    width: 100%;
+    border-radius: 1rem;
+    border: 1px solid rgba(90, 169, 255, 0.18);
+    background: rgba(5, 14, 26, 0.72);
+    color: #eaf6ff;
+    transition: border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
+  }
+
+  .field::placeholder {
+    color: #62809c;
+  }
+
+  .field:focus {
+    outline: none;
+    border-color: rgba(62, 233, 214, 0.65);
+    box-shadow: 0 0 0 3px rgba(62, 233, 214, 0.14);
+    background: rgba(6, 18, 33, 0.9);
+  }
+
+  /*
+   * `.field` is more specific than the global `:focus-visible` rule, so its
+   * `outline: none` wins and keyboard users are left with only a 14% glow.
+   * Restore a real outline for keyboard focus specifically (mouse focus keeps
+   * the softer ring), and keep the colour legible on the dark surface.
+   */
+  .field:focus-visible {
+    outline: 2px solid #3ee9d6;
+    outline-offset: 2px;
+    border-color: rgba(62, 233, 214, 0.9);
+  }
+
+  .qr-card {
+    border-radius: 1.6rem;
+    background: #ffffff;
+    padding: 14px;
+    box-shadow:
+      0 34px 80px -34px rgba(62, 233, 214, 0.55),
+      0 0 0 1px rgba(255, 255, 255, 0.85),
+      inset 0 0 0 1px rgba(7, 17, 31, 0.06);
+  }
+
+  .qr-canvas {
+    display: block;
+    width: 100%;
+    height: auto;
+    border-radius: 0.75rem;
+    /* Smooth downscaling keeps dense modules readable; nearest-neighbour can
+       drop whole modules when the CSS size is not an integer divisor. */
+    image-rendering: auto;
+  }
+
+  .scroll-slim {
+    scrollbar-width: thin;
+  }
+}
+
+/* ---------- waveform ---------- */
+
+.waveform {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 56px;
+  overflow: hidden;
+}
+
+.wave-bar {
+  width: 4px;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #8bf8ec 0%, #3ee9d6 52%, #5aa9ff 100%);
+  transform: scaleY(0.14);
+  opacity: 0.35;
+  transition: transform 0.2s ease, opacity 0.2s ease;
+  will-change: transform;
+}
+
+.waveform[data-active="true"] .wave-bar {
+  opacity: 1;
+  animation: sonic-bounce 1.15s ease-in-out infinite;
+}
+
+@keyframes sonic-bounce {
+  0%,
+  100% {
+    transform: scaleY(0.2);
+  }
+  50% {
+    transform: scaleY(0.98);
+  }
+}
+
+/* ---------- ambient motion ---------- */
+
+.ambient-orb {
+  position: absolute;
+  border-radius: 999px;
+  filter: blur(70px);
+  opacity: 0.5;
+  pointer-events: none;
+  animation: orb-drift 18s ease-in-out infinite alternate;
+}
+
+@keyframes orb-drift {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  100% {
+    transform: translate3d(-24px, 28px, 0) scale(1.08);
+  }
+}
+
+.pulse-dot {
+  animation: pulse-dot 1.6s ease-in-out infinite;
+}
+
+@keyframes pulse-dot {
+  0%,
+  100% {
+    opacity: 0.45;
+    transform: scale(0.9);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.12);
+  }
+}
+
+.toast-enter {
+  animation: toast-in 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.sheet-enter {
+  animation: sheet-in 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes sheet-in {
+  from {
+    opacity: 0;
+    transform: translateY(24px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.fade-in {
+  animation: fade-in 0.3s ease;
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* ---------- misc ---------- */
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.safe-bottom {
+  padding-bottom: max(0.65rem, env(safe-area-inset-bottom));
+}
+
+.text-shadow-soft {
+  text-shadow: 0 2px 24px rgba(62, 233, 214, 0.35);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .waveform[data-active="true"] .wave-bar {
+    transform: scaleY(0.4);
+  }
+}
