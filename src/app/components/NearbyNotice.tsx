@@ -40,7 +40,7 @@ export function NearbyNotice() {
       role="note"
       aria-labelledby="nearby-notice-title"
       data-testid="nearby-notice"
-      className="glass fade-in mb-4 rounded-2xl border border-beacon/25 p-4"
+      className="glass fade-in rounded-2xl border border-beacon/25 p-4"
     >
       <div className="flex items-start gap-3">
         <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-beacon/15">

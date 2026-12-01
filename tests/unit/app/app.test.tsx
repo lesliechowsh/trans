@@ -8,7 +8,7 @@ vi.mock("../../../src/app/engine", async () => (await import("./engine-mock")).e
 import App from "../../../src/app/App";
 import { resetAcousticReceiveForTests } from "../../../src/app/receive-service";
 import { useAppStore } from "../../../src/app/store";
-import { installClipboardMock, resetEngineMock } from "./engine-mock";
+import { installClipboardMock, preparedPayload, resetEngineMock, sampleAdvice, engineMock } from "./engine-mock";
 
 const BANNED_JARGON_RE =
   /\b(kHz|dBc|Base45|RaptorQ|ZXing|WASM|AES-256-GCM|SHA-256|dBFS|SNR)\b|水滴|互调失真|发射电平|喷泉容错/i;
@@ -71,5 +71,36 @@ describe("SonicDrop minimalist 2-tab shell", () => {
     await waitFor(() => expect(useAppStore.getState().tab).toBe("send"));
     expect(consoleError).not.toHaveBeenCalled();
     consoleError.mockRestore();
+  });
+
+  it("honors sound-send button in auto mode even when SD3 envelope pushes advice above 120 B", async () => {
+    const user = userEvent.setup();
+    const url60 = "https://sonicdrop.local/auto-sound-check?token=1234567890";
+    engineMock.preparePayload.mockResolvedValueOnce({
+      ...preparedPayload,
+      textPreview: url60,
+      metadata: {
+        ...preparedPayload.metadata,
+        originalBytes: url60.length,
+        compressedBytes: 147,
+      },
+      advice: {
+        ...sampleAdvice,
+        recommended: "optical",
+        acousticAllowed: true,
+      },
+    });
+
+    render(<App />);
+    await user.click(screen.getByTestId("tab-send"));
+    const input = await screen.findByTestId("send-textarea");
+    await user.type(input, url60);
+
+    expect(screen.getByTestId("btn-send")).toHaveTextContent("声音发送");
+    await user.click(screen.getByTestId("btn-send"));
+
+    await waitFor(() => expect(engineMock.startAcousticSend).toHaveBeenCalledTimes(1));
+    expect(engineMock.startOpticalSend).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("qr-canvas")).toBeNull();
   });
 });

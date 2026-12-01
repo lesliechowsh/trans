@@ -289,26 +289,30 @@ async function run() {
         state: "visible",
       });
       await assertNoTechJargon(page, "send-tab-default");
-
-      // Even after selecting optical channel, NO placeholder qr-canvas may render before sending.
-      await scrollToTestId(page, "channel-optical");
-      await page.click("[data-testid=channel-optical]", { label: "select optical channel" });
-      await page.waitForTimeout(150);
       const preSendQr = await page.evaluate(() =>
         Boolean(document.querySelector("[data-testid=qr-canvas]")),
       );
       assert(!preSendQr, "placeholder qr-canvas rendered on Send tab before clicking btn-send");
-      await assertNoTechJargon(page, "send-tab-optical");
       return "0 banned technical terms; qr-canvas absent before sending";
     });
 
-    // 3. Ultrasonic send in dev mode (proves acoustic.worker.ts + @vpalmisano/ggwave in Vite dev).
+    // 3. Ultrasonic send in dev mode: verify default auto-mode 60 B URL displays「声音发送」
+    //    and launches Sound (no QR code!) via acoustic.worker.ts + @vpalmisano/ggwave.
     await check("dev-ultrasonic-send", async () => {
-      await page.fill("[data-testid=send-textarea]", "Dev ultrasonic 849201");
-      await scrollToTestId(page, "channel-acoustic");
-      await page.click("[data-testid=channel-acoustic]", { label: "select acoustic channel" });
+      await page.fill(
+        "[data-testid=send-textarea]",
+        "https://sonicdrop.local/dev-auto-sound?token=1234567890",
+      );
+      await page.waitForTimeout(100);
+      const btnText = await page.evaluate(
+        () => document.querySelector("[data-testid=btn-send]")?.textContent?.trim() ?? "",
+      );
+      assert(
+        btnText.includes("声音发送"),
+        `expected default auto-mode btn-send to show 声音发送 for 60 B URL, got: "${btnText}"`,
+      );
       await scrollToTestId(page, "btn-send");
-      await page.click("[data-testid=btn-send]", { label: "start acoustic send" });
+      await page.click("[data-testid=btn-send]", { label: "start auto acoustic send" });
 
       await page.waitForFunction(
         () => {
@@ -323,19 +327,29 @@ async function run() {
         { timeout: SEND_TIMEOUT_MS },
       );
 
+      const qrAppeared = await page.evaluate(() =>
+        Boolean(document.querySelector("[data-testid=qr-canvas]")),
+      );
+      assert(!qrAppeared, "clicking 声音发送 unexpectedly rendered a QR code");
       await assertNoTechJargon(page, "send-tab-acoustic-active");
       const progressText = await page.evaluate(
         () => document.querySelector("[data-testid=send-progress]")?.textContent?.trim() ?? "",
       );
       await stopActiveSend(page);
-      return `acoustic worker active & stopped (${progressText.slice(0, 60)})`;
+      return `auto 60 B acoustic worker active & stopped (${progressText.slice(0, 60)})`;
     });
 
-    // 4. Optical static QR fast-path in dev mode.
+    // 4. Optical static QR fast-path in dev mode (also verify no placeholder QR before btn-send).
     await check("dev-optical-static-qr", async () => {
       await page.fill("[data-testid=send-textarea]", "https://sonicdrop.local/dev-static");
       await scrollToTestId(page, "channel-optical");
       await page.click("[data-testid=channel-optical]", { label: "select optical channel" });
+      await page.waitForTimeout(100);
+      const preSendOpticalQr = await page.evaluate(() =>
+        Boolean(document.querySelector("[data-testid=qr-canvas]")),
+      );
+      assert(!preSendOpticalQr, "placeholder qr-canvas rendered after selecting channel-optical");
+      await assertNoTechJargon(page, "send-tab-optical-idle");
       await scrollToTestId(page, "btn-send");
       await page.click("[data-testid=btn-send]", { label: "start static optical send" });
 
@@ -431,10 +445,32 @@ async function run() {
       return "password-protected send started & stopped cleanly";
     });
 
-    // 7. Settings modal -> collapsed advanced-diagnostics -> Acoustic (<= -70 dBc) + Optical loopbacks.
+    // 7. Settings modal -> offline install guide + toast stacking + collapsed advanced-diagnostics loopbacks.
     await check("dev-loopbacks", async () => {
       await openDiagnosticsInSettings(page);
       try {
+        await scrollToTestId(page, "btn-settings-install");
+        await page.click("[data-testid=btn-settings-install]", {
+          label: "click offline install method in dev",
+        });
+        await page.waitForSelector("[data-testid=install-guide-card]", {
+          timeout: 5_000,
+          state: "visible",
+        });
+        const stack = await page.evaluate(() => {
+          const backdrop = document.querySelector("[data-testid=settings-backdrop]");
+          const toastLayer = document.querySelector("[data-testid=toast-layer]");
+          return {
+            backdropZ: backdrop ? Number(getComputedStyle(backdrop).zIndex) : NaN,
+            toastZ: toastLayer ? Number(getComputedStyle(toastLayer).zIndex) : NaN,
+            toastCount: toastLayer ? toastLayer.children.length : 0,
+          };
+        });
+        assert(
+          stack.toastCount > 0 && stack.toastZ > stack.backdropZ,
+          `dev install toast stacking invalid: ${JSON.stringify(stack)}`,
+        );
+
         await scrollToTestId(page, "btn-acoustic-loopback");
         await page.click("[data-testid=btn-acoustic-loopback]", { label: "run acoustic loopback" });
         const acousticText = await waitForLoopbackResult(

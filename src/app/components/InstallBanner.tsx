@@ -34,7 +34,7 @@ export function InstallBanner() {
     <aside
       data-testid="install-banner"
       aria-label="安装应用提示"
-      className="glass fade-in relative mx-auto mt-5 flex w-full max-w-5xl items-center gap-3 rounded-2xl px-4 py-3"
+      className="glass fade-in relative flex w-full items-center gap-3 rounded-2xl px-4 py-3"
     >
       <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-sonic/12 text-sonic">
         <Smartphone className="h-5 w-5" aria-hidden="true" />

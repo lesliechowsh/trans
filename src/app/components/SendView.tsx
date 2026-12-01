@@ -106,9 +106,10 @@ export function SendView() {
     return textBytes;
   }, [binaryDraft, textBytes]);
 
-  const acousticTooLarge = binaryDraft !== null
-    ? binaryDraft.size > ACOUSTIC_MAX_BYTES
-    : textBytes > ACOUSTIC_MAX_BYTES;
+  const isPlainUnencrypted = binaryDraft === null && !(encryptOpen && passphrase.length > 0);
+  const acousticTooLarge = isPlainUnencrypted
+    ? textBytes > ACOUSTIC_MAX_BYTES
+    : estimatedBytes + 96 > ACOUSTIC_MAX_BYTES;
 
   // Automatically pick Sound for short plain text (<= 120 B), QR for longer text/images/files.
   const selectedTransport: TransportKind = useMemo(() => {
@@ -116,10 +117,10 @@ export function SendView() {
     if (acousticTooLarge) return "optical";
     if (sendChannel === "acoustic") return "acoustic";
     if (sendChannel === "optical") return "optical";
-    if (binaryDraft !== null) return "optical";
+    if (!isPlainUnencrypted) return "optical";
     if (textBytes > ACOUSTIC_AUTO_BYTES) return "optical";
     return "acoustic";
-  }, [activeTransport, acousticTooLarge, sendChannel, binaryDraft, textBytes]);
+  }, [activeTransport, acousticTooLarge, sendChannel, isPlainUnencrypted, textBytes]);
 
   const stopActive = useCallback(() => {
     const hadAcoustic = acousticCtrlRef.current !== null;
@@ -413,13 +414,22 @@ export function SendView() {
         }
         setPrepared(nextPrepared);
 
+        const isPlainSend = !hasBinary && !(encryptOpen && passphrase.length > 0);
+        const effectiveBytes = hasBinary
+          ? (binaryDraft?.size ?? 0)
+          : new TextEncoder().encode(effectiveText).byteLength;
         const target: TransportKind =
           sendChannel === "auto"
-            ? nextPrepared.advice.recommended
+            ? isPlainSend && effectiveBytes <= ACOUSTIC_AUTO_BYTES
+              ? "acoustic"
+              : "optical"
             : sendChannel;
 
         if (target === "acoustic") {
-          if (!nextPrepared.advice.acousticAllowed) {
+          const canAcoustic =
+            nextPrepared.advice.acousticAllowed ||
+            (isPlainSend && effectiveBytes <= ACOUSTIC_MAX_BYTES);
+          if (!canAcoustic) {
             pushToast("内容较大，已自动使用扫码传", "info");
             setSendChannel("optical");
             await launchOptical(nextPrepared);

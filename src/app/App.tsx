@@ -119,18 +119,18 @@ export default function App() {
 
       <main
         id="main"
-        className="relative z-10 mx-auto w-full max-w-3xl px-4 pb-32 pt-4 md:pb-12"
+        className="relative z-10 mx-auto w-full max-w-3xl space-y-3 px-4 pb-32 pt-3 md:pb-12 md:pt-4"
       >
         <InstallBanner />
         <NearbyNotice />
 
-        <div key={tab} className="fade-in mt-3">
+        <div key={tab} className="fade-in">
           {tab === "send" ? <SendView /> : <ReceiveView />}
         </div>
       </main>
 
-      <Toasts />
       <SettingsSheet />
+      <Toasts />
     </div>
   );
 }

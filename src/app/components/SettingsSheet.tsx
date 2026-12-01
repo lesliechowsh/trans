@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   CheckCircle2,
   Download,
@@ -13,6 +13,7 @@ import * as engine from "../engine";
 import { hasInstallPrompt, promptInstall } from "../install";
 import { useAppStore } from "../store";
 import type { LoopbackReport } from "../types";
+import { isIosDevice } from "../util";
 import { SettingRow, Switch } from "./ui";
 
 function LoopbackBadge({
@@ -79,17 +80,25 @@ export function SettingsSheet() {
   const clearAllHistory = useAppStore((state) => state.clearAllHistory);
   const installPromptReady = useAppStore((state) => state.installPromptReady);
   const pushToast = useAppStore((state) => state.pushToast);
+  const [installGuideOpen, setInstallGuideOpen] = useState(false);
+
+  const closeSheet = useCallback(() => {
+    setInstallGuideOpen(false);
+    setOpen(false);
+  }, [setOpen]);
 
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key === "Escape") closeSheet();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, setOpen]);
+  }, [open, closeSheet]);
 
   if (!open) return null;
+
+  const ios = isIosDevice();
 
   const triggerAcousticLoopback = async () => {
     if (loopbackRunning.acoustic) return;
@@ -107,18 +116,37 @@ export function SettingsSheet() {
 
   const handleInstall = async () => {
     if (!hasInstallPrompt()) {
-      pushToast("请在浏览器菜单中选择「安装」或「添加到主屏幕」", "info");
+      setInstallGuideOpen((v) => !v);
+      pushToast(
+        ios
+          ? "在 Safari 点底部分享按钮，选择「添加到主屏幕」"
+          : "请在浏览器菜单中选择「安装」或「添加到主屏幕」",
+        "info",
+      );
       return;
     }
     const outcome = await promptInstall();
-    if (outcome === "accepted") pushToast("已开始添加到主屏幕", "success");
+    if (outcome === "accepted") {
+      pushToast("已开始添加到主屏幕", "success");
+    } else if (outcome === "dismissed") {
+      pushToast("已取消安装，可随时在这里重新打开", "info");
+    } else {
+      setInstallGuideOpen(true);
+      pushToast(
+        ios
+          ? "在 Safari 点底部分享按钮，选择「添加到主屏幕」"
+          : "请在浏览器菜单中选择「安装」或「添加到主屏幕」",
+        "info",
+      );
+    }
     useAppStore.getState().setInstallPromptReady(hasInstallPrompt());
   };
 
   return (
     <div
+      data-testid="settings-backdrop"
       className="fixed inset-0 z-50 flex items-end justify-center bg-black/65 p-3 backdrop-blur-sm sm:items-center"
-      onClick={() => setOpen(false)}
+      onClick={closeSheet}
     >
       <div
         role="dialog"
@@ -133,7 +161,7 @@ export function SettingsSheet() {
           </h2>
           <button
             type="button"
-            onClick={() => setOpen(false)}
+            onClick={closeSheet}
             aria-label="关闭设置"
             className="btn-ghost h-8 w-8 rounded-xl p-0"
           >
@@ -172,6 +200,7 @@ export function SettingsSheet() {
         <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-white/8 pt-4">
           <button
             type="button"
+            data-testid="btn-settings-install"
             onClick={() => void handleInstall()}
             className="btn-secondary px-3.5 py-2 text-xs"
           >
@@ -181,6 +210,7 @@ export function SettingsSheet() {
 
           <button
             type="button"
+            data-testid="btn-clear-history"
             onClick={() => {
               void clearAllHistory().then(() => pushToast("已清空接收记录", "info"));
             }}
@@ -190,6 +220,30 @@ export function SettingsSheet() {
             清空接收记录
           </button>
         </div>
+
+        {installGuideOpen ? (
+          <div
+            data-testid="install-guide-card"
+            className="mt-3 rounded-2xl border border-sonic/25 bg-sonic/8 px-3.5 py-3 text-xs leading-relaxed text-ink"
+          >
+            <p className="font-semibold text-sonic-soft">
+              {ios ? "iPhone / iPad 安装步骤" : "离线安装到桌面"}
+            </p>
+            <ol className="mt-1.5 list-inside list-decimal space-y-1 text-muted">
+              {ios ? (
+                <>
+                  <li>用 Safari 打开本页面，轻点底部（或右上角）的「分享」图标。</li>
+                  <li>向下滑动选择「添加到主屏幕」，之后断网也能直接打开使用。</li>
+                </>
+              ) : (
+                <>
+                  <li>点击浏览器地址栏右侧或菜单中的「安装应用 / 添加到主屏幕」。</li>
+                  <li>安装后可作为独立应用打开，离线状态下也能正常传输。</li>
+                </>
+              )}
+            </ol>
+          </div>
+        ) : null}
 
         {/* Collapsed Diagnostics (keeps normal UI spotless) */}
         <details

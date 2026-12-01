@@ -337,15 +337,10 @@ async function run() {
         state: "visible",
       });
       await assertNoTechJargon(page, "send-tab-default");
-
-      await scrollToTestId(page, "channel-optical");
-      await page.click("[data-testid=channel-optical]", { label: "select optical channel" });
-      await page.waitForTimeout(150);
       const preSendQr = await page.evaluate(() =>
         Boolean(document.querySelector("[data-testid=qr-canvas]")),
       );
       assert(!preSendQr, "placeholder qr-canvas rendered on Send tab before clicking btn-send");
-      await assertNoTechJargon(page, "send-tab-optical");
       return "0 banned technical terms; qr-canvas absent before sending";
     });
 
@@ -371,7 +366,8 @@ async function run() {
       }
     });
 
-    // 5. Ultrasonic send flow (no audible preflight; acoustic worker + stop cleanly).
+    // 5. Ultrasonic send flow: test default auto-mode consistency (60 B URL displays「声音发送」
+    //    and MUST launch Sound rather than generating a QR code) + explicit acoustic stop cleanly.
     await check("ultrasonic-send-progress", async () => {
       await page.waitForSelector("[data-testid=tab-send]", { timeout: 10_000, state: "visible" });
       await scrollToTestId(page, "tab-send");
@@ -380,11 +376,18 @@ async function run() {
         timeout: 10_000,
         state: "visible",
       });
-      await page.fill("[data-testid=send-textarea]", "SonicDrop ultrasonic E2E 482910");
-      await scrollToTestId(page, "channel-acoustic");
-      await page.click("[data-testid=channel-acoustic]", { label: "select acoustic channel" });
+      await page.fill(
+        "[data-testid=send-textarea]",
+        "https://sonicdrop.local/auto-sound-check?token=1234567890",
+      );
+      await page.waitForTimeout(100);
+      const btnText = await readTestId(page, "btn-send");
+      assert(
+        btnText.includes("声音发送"),
+        `expected default auto-mode btn-send to show 声音发送 for 60 B URL, got: "${btnText}"`,
+      );
       await scrollToTestId(page, "btn-send");
-      await page.click("[data-testid=btn-send]", { label: "start ultrasonic send" });
+      await page.click("[data-testid=btn-send]", { label: "start auto ultrasonic send" });
 
       await page.waitForFunction(
         () => {
@@ -399,9 +402,13 @@ async function run() {
         { timeout: SEND_PROGRESS_TIMEOUT_MS },
       );
 
+      const qrAppeared = await page.evaluate(() =>
+        Boolean(document.querySelector("[data-testid=qr-canvas]")),
+      );
+      assert(!qrAppeared, "clicking 声音发送 unexpectedly rendered a QR code");
       await assertNoTechJargon(page, "send-tab-acoustic-active");
       await stopActiveSend(page);
-      return "ultrasonic send started (no audible preflight) and stopped cleanly";
+      return "auto 60 B URL started ultrasonic send (no QR, no audible preflight) and stopped cleanly";
     });
 
     // 6. Optical static QR + high-entropy multi-frame Fountain QR (>= 1500 B incompressible).
@@ -409,6 +416,12 @@ async function run() {
       await page.fill("[data-testid=send-textarea]", "https://sonicdrop.local/prod-static");
       await scrollToTestId(page, "channel-optical");
       await page.click("[data-testid=channel-optical]", { label: "select optical channel" });
+      await page.waitForTimeout(100);
+      const preSendOpticalQr = await page.evaluate(() =>
+        Boolean(document.querySelector("[data-testid=qr-canvas]")),
+      );
+      assert(!preSendOpticalQr, "placeholder qr-canvas rendered after selecting channel-optical");
+      await assertNoTechJargon(page, "send-tab-optical-idle");
       await scrollToTestId(page, "btn-send");
       await page.click("[data-testid=btn-send]", { label: "start static optical send" });
 
@@ -479,7 +492,8 @@ async function run() {
       return "receive-mode-acoustic and receive-mode-optical verified";
     });
 
-    // 8. Mobile viewport (390×844) zero horizontal overflow on Receive & Send tabs.
+    // 8. Mobile viewport (390×844): zero horizontal overflow, tight header-to-banner spacing,
+    //    and toast/install-guide stacking strictly above settings modal.
     await check("mobile-viewport-layout", async () => {
       await page.cdp("Emulation.setDeviceMetricsOverride", {
         width: 390,
@@ -489,14 +503,76 @@ async function run() {
       });
       try {
         await page.waitForTimeout(150);
-        const rxMetrics = await page.evaluate(() => ({
-          scrollWidth: document.documentElement.scrollWidth,
-          innerWidth: window.innerWidth,
-        }));
+        const rxMetrics = await page.evaluate(() => {
+          const header = document.querySelector("header");
+          const banner = document.querySelector("[data-testid=install-banner]");
+          const gapPx =
+            header && banner
+              ? Math.round(banner.getBoundingClientRect().top - header.getBoundingClientRect().bottom)
+              : null;
+          return {
+            scrollWidth: document.documentElement.scrollWidth,
+            innerWidth: window.innerWidth,
+            bannerGapPx: gapPx,
+          };
+        });
         assert(
           rxMetrics.scrollWidth <= rxMetrics.innerWidth + 1,
           `Receive tab mobile overflow: scrollWidth=${rxMetrics.scrollWidth} > innerWidth=${rxMetrics.innerWidth}`,
         );
+        if (rxMetrics.bannerGapPx !== null) {
+          assert(
+            rxMetrics.bannerGapPx >= 0 && rxMetrics.bannerGapPx <= 24,
+            `Mobile header-to-install-banner gap too large: ${rxMetrics.bannerGapPx}px (expected <= 24px)`,
+          );
+        }
+
+        // Open Settings, trigger a toast reliably without blocking native install prompt,
+        // verify toast layer stacks strictly above settings backdrop, and check offline guide if shown.
+        await scrollToTestId(page, "settings-button");
+        await page.click("[data-testid=settings-button]", { label: "mobile open settings" });
+        let toastSummary = "";
+        try {
+          await page.waitForSelector("[data-testid=btn-clear-history]", {
+            timeout: 10_000,
+            state: "visible",
+          });
+          await page.click("[data-testid=btn-clear-history]", {
+            label: "trigger toast over settings",
+          });
+          await page.waitForTimeout(200);
+          const modalStack = await page.evaluate(() => {
+            const backdrop = document.querySelector("[data-testid=settings-backdrop]");
+            const toastLayer = document.querySelector("[data-testid=toast-layer]");
+            const toastVisible = Boolean(toastLayer && toastLayer.children.length > 0);
+            const backdropZ = backdrop ? Number(getComputedStyle(backdrop).zIndex) : NaN;
+            const toastZ = toastLayer ? Number(getComputedStyle(toastLayer).zIndex) : NaN;
+            const installText =
+              document.querySelector("[data-testid=btn-settings-install]")?.textContent ?? "";
+            return { backdropZ, toastZ, toastVisible, installText };
+          });
+          assert(
+            Number.isFinite(modalStack.backdropZ) &&
+              Number.isFinite(modalStack.toastZ) &&
+              modalStack.toastZ > modalStack.backdropZ,
+            `Toast layer z-index (${modalStack.toastZ}) must exceed settings backdrop (${modalStack.backdropZ})`,
+          );
+          assert(modalStack.toastVisible, "Toast did not render above settings modal");
+
+          if (modalStack.installText.includes("离线安装方法")) {
+            await page.click("[data-testid=btn-settings-install]", {
+              label: "click offline install method",
+            });
+            await page.waitForSelector("[data-testid=install-guide-card]", {
+              timeout: 5_000,
+              state: "visible",
+            });
+          }
+
+          toastSummary = `, toastZ=${modalStack.toastZ}>${modalStack.backdropZ}`;
+        } finally {
+          await closeSettingsIfOpen(page);
+        }
 
         await page.click("[data-testid=tab-send]", { label: "mobile send tab" });
         await page.waitForTimeout(150);
@@ -508,7 +584,7 @@ async function run() {
           txMetrics.scrollWidth <= txMetrics.innerWidth + 1,
           `Send tab mobile overflow: scrollWidth=${txMetrics.scrollWidth} > innerWidth=${txMetrics.innerWidth}`,
         );
-        return `390×844 zero horizontal overflow (rx=${rxMetrics.scrollWidth}/${rxMetrics.innerWidth}, tx=${txMetrics.scrollWidth}/${txMetrics.innerWidth})`;
+        return `390×844 ok (rx=${rxMetrics.scrollWidth}/${rxMetrics.innerWidth}, tx=${txMetrics.scrollWidth}/${txMetrics.innerWidth}, bannerGap=${rxMetrics.bannerGapPx ?? "n/a"}px${toastSummary})`;
       } finally {
         await page.cdp("Emulation.clearDeviceMetricsOverride");
         await page.waitForTimeout(100);
