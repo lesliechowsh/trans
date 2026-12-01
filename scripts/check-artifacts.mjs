@@ -252,6 +252,33 @@ function main() {
     }
   }
 
+  // --- Vendored JS hygiene (ESM exports in src/vendor + no dangling sourcemaps) ---
+  const srcVendorJs = walk(path.join(ROOT, "src", "vendor")).filter((file) => /\.js$/i.test(file));
+  const publicVendorJs = walk(path.join(ROOT, "public", "vendor")).filter((file) => /\.js$/i.test(file));
+  const allVendorJs = [...srcVendorJs, ...publicVendorJs];
+  facts.vendorFiles = allVendorJs.map((file) => relative(file));
+
+  const SOURCEMAP_RE = /\/\/[#@]\s*sourceMappingURL=([^\s]+)/g;
+  const ESM_EXPORT_RE = /\bexport\s+(?:default\b|\{|const\b|let\b|var\b|function\b|class\b|\*)/;
+
+  for (const file of allVendorJs) {
+    const text = readFileSync(file, "utf8");
+    for (const match of text.matchAll(SOURCEMAP_RE)) {
+      const target = match[1];
+      if (!target || target.startsWith("data:")) continue;
+      const mapPath = path.resolve(path.dirname(file), target);
+      if (!existsSync(mapPath)) {
+        fail(`${relative(file)} references missing source map: ${target}`);
+      }
+    }
+  }
+  for (const file of srcVendorJs) {
+    const text = readFileSync(file, "utf8");
+    if (!ESM_EXPORT_RE.test(text)) {
+      fail(`${relative(file)} lacks an ESM export (UMD/CJS files break Vite dev)`);
+    }
+  }
+
   // --- The debug hook must only ship in E2E builds -------------------------
   // `window.__sonicdrop` can run CPU-heavy loopbacks and dump the whole store,
   // so a user-facing build must not contain it. verify builds with VITE_E2E=1

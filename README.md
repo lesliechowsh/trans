@@ -17,7 +17,8 @@ bun install
 bun run dev          # 本机 http://localhost:5173
 bun run dev:https    # 局域网 https（手机访问麦克风/摄像头必需）
 bun run build        # 生产构建（零 CDN、全量 WASM 本地自托管 + PWA 离线缓存）
-bun run verify       # 全量代码门禁（typecheck / lint / 单测与覆盖率 / 构建 / 产物校验 / E2E / 变异测试）
+bun run e2e:dev      # 真实 dev:https 浏览器端到端校验（ego-browser）
+bun run verify       # 全量 10 道门禁（typecheck / lint / 单测与覆盖率 / 构建 / 产物与 vendor 校验 / dev:https E2E / 生产 E2E / 变异测试 / 自测 / 发行包检查）
 bun run verify:fast  # 快速门禁（跳过浏览器 E2E 与变异测试）
 ```
 
@@ -69,8 +70,9 @@ src/workers          acoustic.worker.ts（声波编解码）与 optical-rx.worke
 src/audio            MicCapture（44.1–96 kHz AudioWorklet）、SoundPlayer、频谱硬件自检与静默校准
 src/optical          OpticalTransmitter（Path2D）、OpticalScanner（rVFC + BarcodeDetector/WASM）、多镜头相机管理、WakeLock
 src/app              React 19 + Zustand + Tailwind 统一双标签 UI、PWA Share Target、历史记录
-scripts              verify / 23 组语义变异测试 / 产物零 CDN 门禁 / ego-browser 端到端回环校验
+scripts              verify / 23 组语义变异测试 / 产物与 vendor 零 CDN 门禁 / dev:https 与生产 ego-browser 端到端校验
 docs/CONTRACTS.md    跨模块接口契约（真源）
+AGENTS.md            AI 工程纪律、10 道门禁分工与架构不变量
 ```
 
 ## 许可

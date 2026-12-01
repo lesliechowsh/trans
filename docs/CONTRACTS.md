@@ -114,11 +114,15 @@ N-32..N    32     Raw 32-byte SHA-256 digest of unencrypted raw payload
 
 ## 5. Verification Gates (`bun run verify`)
 
+All 10 automated gates run via `bun run verify` (see [`AGENTS.md`](../AGENTS.md) for engineering discipline & non-automatable invariants):
+
 1. `bun run typecheck`: `tsc --noEmit -p tsconfig.json`
 2. `bun run lint`: `eslint . --max-warnings=0`
 3. `bun run test:coverage`: Vitest + `fast-check` with `istanbul` per-file thresholds (`src/core/**/*.ts`: lines ≥ 90%, statements ≥ 90%, functions ≥ 90%, branches ≥ 85%)
-4. `bun run build`: Vite + `vite-plugin-pwa` (strips unused `zxing-wasm` CDN string via `stripZxingCdnPlugin`)
-5. `bun run artifacts`: `scripts/check-artifacts.mjs` (manifest, icons, `sw.js` WASM precache, `pcm-tap.worklet.js`, size budgets, zero third-party CDN origins, zero `__sonicdrop` in shipping builds)
-6. `bun run e2e`: `scripts/e2e-browser.sh` + `scripts/e2e-browser.mjs` via `ego-browser` (verifies `acoustic-loopback` with `leakageDbc <= -70`, `optical-loopback`, 2-tab Send/Receive flow, zero console/page errors)
-7. `bun run mutation`: `scripts/mutation-check.mjs` + `scripts/mutants.mjs` (23 semantic mutants across acoustic, optical, pipeline, and fountain invariants must all be KILLED; whitespace control mutant must SURVIVE)
-8. `bun run selftest:verifier`: proves mutation harness distinguishes weak vs strong tests
+4. `bun run build`: Vite + `vite-plugin-pwa` (strips unused `zxing-wasm` CDN string in both main & worker pipelines via `stripZxingCdnPlugin`)
+5. `bun run artifacts`: `scripts/check-artifacts.mjs` (manifest, icons, `sw.js` WASM precache, `pcm-tap.worklet.js`, size budgets, zero third-party CDN origins, `src/vendor/**/*.js` native ESM export + zero dangling `sourceMappingURL`)
+6. `bun run e2e:dev`: `scripts/e2e-dev.sh` + `scripts/e2e-dev.mjs` via `ego-browser` against live `HTTPS=1 vite` (`dev:https` ultrasonic TX, static & high-entropy multi-frame fountain QR, AES-256-GCM passphrase flow, acoustic/optical loopbacks, zero console/page/HTTP≥400 errors, zero Vite server log errors, `.verify/e2e-dev.png`)
+7. `bun run e2e`: `scripts/e2e-browser.sh` + `scripts/e2e-browser.mjs` via `ego-browser` against production `vite preview` (verifies `acoustic-loopback` with `leakageDbc <= -70`, `optical-loopback`, ultrasonic & multi-frame fountain QR TX, 2-tab Send/Receive flow, mobile `390×844` zero horizontal overflow, zero console/page/HTTP≥400 errors, `.verify/e2e.png`)
+8. `bun run mutation`: `scripts/mutation-check.mjs` + `scripts/mutants.mjs` (23 semantic mutants across acoustic, optical, pipeline, and fountain invariants must all be KILLED; whitespace control mutant must SURVIVE)
+9. `bun run selftest:verifier`: proves mutation harness distinguishes weak vs strong tests
+10. `shipping`: `scripts/check-shipping-build.mjs` rebuilds without `VITE_E2E` and asserts zero `__sonicdrop` references in `dist/assets/*.js`

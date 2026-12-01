@@ -1,21 +1,20 @@
 /**
- * SonicDrop 2.0 browser E2E, driven by ego-browser (the only allowed browser tool).
+ * SonicDrop 2.0 production preview browser E2E, driven by ego-browser.
  *
  * This file is imported by `scripts/e2e-browser.sh` via:
  *   ego-browser nodejs <<< 'await import("file:///…/scripts/e2e-browser.mjs");'
  *
- * It verifies the REAL compiled app:
+ * It verifies the REAL compiled production build:
  *   1. app loads, title/app-title, window.__sonicdrop API
  *   2. acoustic loopback button → acoustic-loopback-result PASS + leakageDbc <= -70
  *   3. optical loopback button → optical-loopback-result PASS
- *   4. 2-tab Send flow (composer → btn-send → send-progress/qr-canvas → btn-stop)
- *   5. 2-tab Receive mode switcher (receive-mode-acoustic / receive-mode-optical)
- *   6. clipboard paste path where permissions allow (best effort, SKIP otherwise)
- *   7. zero uncaught page errors / console errors
- *   8. screenshot → .verify/e2e.png and structured E2E_RESULT output
- *
- * No microphone, speaker, camera or network access is used. Exit code is non-zero
- * when any required check fails.
+ *   4. Ultrasonic send flow (`channel-acoustic` → `btn-send` → `send-progress`/`btn-stop` → stop)
+ *   5. Optical static QR + high-entropy multi-frame Fountain QR (>= 1500 B) → stop
+ *   6. Receive tab mode switcher (`receive-mode-acoustic` / `receive-mode-optical`)
+ *   7. Mobile viewport (`390×844`) zero horizontal overflow on Receive & Send tabs
+ *   8. Clipboard paste path where permissions allow (best effort, SKIP otherwise)
+ *   9. Zero uncaught page errors, console errors, unhandled rejections, or HTTP >= 400 resources
+ *  10. Screenshot → `.verify/e2e.png` and structured E2E_RESULT output
  */
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -30,8 +29,42 @@ const SHOT_PATH = path.join(ROOT, ".verify", "e2e.png");
 const FAILURE_HTML = path.join(ROOT, ".verify", "e2e-failure.html");
 const LOOPBACK_TIMEOUT_MS = 120_000;
 const LOAD_TIMEOUT_MS = 30_000;
-const SEND_PROGRESS_TIMEOUT_MS = 20_000;
+const SEND_PROGRESS_TIMEOUT_MS = 25_000;
 const MAX_AUDIBLE_LEAKAGE_DBC = -70;
+
+const ERROR_CAPTURE_INIT_SCRIPT = `
+(() => {
+  const store = { consoleErrors: [], pageErrors: [] };
+  window.__e2eErrors = store;
+  const origError = console.error.bind(console);
+  console.error = (...args) => {
+    try {
+      store.consoleErrors.push(
+        args.map((a) => (a instanceof Error ? a.stack || a.message : String(a))).join(" "),
+      );
+    } catch {}
+    origError(...args);
+  };
+  window.addEventListener("error", (event) => {
+    store.pageErrors.push(event?.error?.stack || event?.message || "window.error");
+  });
+  window.addEventListener("unhandledrejection", (event) => {
+    const r = event?.reason;
+    store.pageErrors.push("unhandledrejection: " + (r instanceof Error ? r.stack || r.message : String(r)));
+  });
+})();
+`;
+
+function makeIncompressibleText(length = 1800) {
+  const alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_";
+  let state = 0x13579bdf;
+  let out = "";
+  for (let i = 0; i < length; i++) {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    out += alphabet[(state >>> 26) & 63];
+  }
+  return out;
+}
 
 /** @type {{name: string, status: "PASS" | "FAIL" | "SKIP", detail: string, durationMs: number}[]} */
 const checks = [];
@@ -175,6 +208,19 @@ async function scrollToTestId(page, testId) {
   await page.waitForTimeout(150);
 }
 
+async function stopActiveSend(page) {
+  await scrollToTestId(page, "btn-stop");
+  await page.click("[data-testid=btn-stop]", { label: "stop sending" });
+  await page.waitForFunction(
+    () => {
+      const stop = document.querySelector("[data-testid=btn-stop]");
+      return !stop || Boolean(stop.disabled) || stop.getClientRects().length === 0;
+    },
+    undefined,
+    { timeout: 10_000 },
+  );
+}
+
 async function ensureSettingsOpen(page, targetButtonTestId) {
   const alreadyVisible = await page.evaluate((id) => {
     const button = document.querySelector(`[data-testid="${id}"]`);
@@ -212,21 +258,21 @@ async function run() {
     page = task.page("p1");
     browserPage = page;
 
+    if (typeof page.on === "function") {
+      page.on("pageerror", (error) => {
+        pageErrors.push(error instanceof Error ? error.message : String(error));
+      });
+      page.on("console", (msg) => {
+        const type = typeof msg?.type === "function" ? msg.type() : msg?.type;
+        if (type === "error") {
+          const text = typeof msg?.text === "function" ? msg.text() : String(msg);
+          consoleErrors.push(text);
+        }
+      });
+    }
+
     await page.cdp("Page.addScriptToEvaluateOnNewDocument", {
-      source: `
-        window.__sonicdropE2eErrors = { pageErrors: [], consoleErrors: [] };
-        const origErr = console.error.bind(console);
-        console.error = (...args) => {
-          window.__sonicdropE2eErrors.consoleErrors.push(args.map((a) => String(a)).join(" "));
-          origErr(...args);
-        };
-        window.addEventListener("error", (event) => {
-          window.__sonicdropE2eErrors.pageErrors.push(String(event.message || event.error || "unknown error"));
-        });
-        window.addEventListener("unhandledrejection", (event) => {
-          window.__sonicdropE2eErrors.pageErrors.push("unhandledrejection: " + String(event.reason));
-        });
-      `,
+      source: ERROR_CAPTURE_INIT_SCRIPT,
     });
 
     // 1. Load the real production build.
@@ -264,7 +310,7 @@ async function run() {
       });
     });
 
-    // 3. Optical loopback (pack → RaptorQ → SD2 Base45 → uqr → RGBA → decode → unpack + SHA-256).
+    // 3. Optical loopback (pack → RaptorQ → SD2 Base45 → uqr → RGBA → zxing-wasm → unpack + SHA-256).
     await check("optical-loopback", async () => {
       try {
         await ensureSettingsOpen(page, "btn-optical-loopback");
@@ -276,8 +322,8 @@ async function run() {
       }
     });
 
-    // 4. Unified Send flow: no audible preflight; optical/acoustic send shows progress & stops cleanly.
-    await check("text-send-progress", async () => {
+    // 4. Ultrasonic send flow (no audible preflight; acoustic worker + stop cleanly).
+    await check("ultrasonic-send-progress", async () => {
       await page.waitForSelector("[data-testid=tab-send]", { timeout: 10_000, state: "visible" });
       await scrollToTestId(page, "tab-send");
       await page.click("[data-testid=tab-send]", { label: "open send tab" });
@@ -285,59 +331,80 @@ async function run() {
         timeout: 10_000,
         state: "visible",
       });
-
-      const text = `SonicDrop 2.0 E2E ${new Date().toISOString()} — 无声声波与极速光码`;
-      await page.fill("[data-testid=send-textarea]", text);
-      const typed = await page.evaluate(
-        () => document.querySelector("[data-testid=send-textarea]")?.value ?? "",
-      );
-      assert(typed.includes("SonicDrop 2.0 E2E"), "send-textarea did not accept the test text");
-
-      // Select optical channel explicitly so QR canvas renders deterministically without audio hardware.
-      await page.waitForSelector("[data-testid=channel-optical]", {
-        timeout: 10_000,
-        state: "visible",
-      });
-      await scrollToTestId(page, "channel-optical");
-      await page.click("[data-testid=channel-optical]", { label: "select optical channel" });
-
+      await page.fill("[data-testid=send-textarea]", "SonicDrop ultrasonic E2E 482910");
+      await scrollToTestId(page, "channel-acoustic");
+      await page.click("[data-testid=channel-acoustic]", { label: "select acoustic channel" });
       await scrollToTestId(page, "btn-send");
-      await page.click("[data-testid=btn-send]", { label: "start sending" });
+      await page.click("[data-testid=btn-send]", { label: "start ultrasonic send" });
 
       await page.waitForFunction(
         () => {
           const stop = document.querySelector("[data-testid=btn-stop]");
-          const stopActive = Boolean(
-            stop &&
-              !stop.disabled &&
-              getComputedStyle(stop).display !== "none" &&
-              stop.getClientRects().length > 0,
+          const progress = document.querySelector("[data-testid=send-progress]")?.textContent ?? "";
+          return (
+            Boolean(stop && !stop.disabled && stop.getClientRects().length > 0) &&
+            progress.trim().length > 0
           );
-          const qrVisible = Boolean(
-            document.querySelector("[data-testid=qr-canvas]")?.getClientRects().length,
-          );
-          const progressText =
-            document.querySelector("[data-testid=send-progress]")?.textContent ?? "";
-          return stopActive && (qrVisible || progressText.trim().length > 0);
         },
         undefined,
         { timeout: SEND_PROGRESS_TIMEOUT_MS },
       );
 
-      await scrollToTestId(page, "btn-stop");
-      await page.click("[data-testid=btn-stop]", { label: "stop sending" });
+      await stopActiveSend(page);
+      return "ultrasonic send started (no audible preflight) and stopped cleanly";
+    });
+
+    // 5. Optical static QR + high-entropy multi-frame Fountain QR (>= 1500 B incompressible).
+    await check("optical-static-and-fountain-qr", async () => {
+      await page.fill("[data-testid=send-textarea]", "https://sonicdrop.local/prod-static");
+      await scrollToTestId(page, "channel-optical");
+      await page.click("[data-testid=channel-optical]", { label: "select optical channel" });
+      await scrollToTestId(page, "btn-send");
+      await page.click("[data-testid=btn-send]", { label: "start static optical send" });
+
       await page.waitForFunction(
         () => {
           const stop = document.querySelector("[data-testid=btn-stop]");
-          return !stop || Boolean(stop.disabled) || stop.getClientRects().length === 0;
+          const qr = document.querySelector("[data-testid=qr-canvas]");
+          const progress = document.querySelector("[data-testid=send-progress]")?.textContent ?? "";
+          return (
+            Boolean(stop && !stop.disabled && stop.getClientRects().length > 0) &&
+            Boolean(qr && qr.getClientRects().length > 0) &&
+            progress.includes("单帧静态码")
+          );
         },
         undefined,
-        { timeout: 10_000 },
+        { timeout: SEND_PROGRESS_TIMEOUT_MS },
       );
-      return "send started (no audible preflight), QR/progress rendered, stopped cleanly";
+      await stopActiveSend(page);
+
+      // High-entropy incompressible payload (> 1500 B) forces multi-frame RaptorQ Fountain QR.
+      await page.fill("[data-testid=send-textarea]", makeIncompressibleText(1800));
+      await scrollToTestId(page, "btn-send");
+      await page.click("[data-testid=btn-send]", { label: "start fountain optical send" });
+      await page.waitForFunction(
+        () => {
+          const stop = document.querySelector("[data-testid=btn-stop]");
+          const qr = document.querySelector("[data-testid=qr-canvas]");
+          const progress = document.querySelector("[data-testid=send-progress]")?.textContent ?? "";
+          const match = progress.match(/帧\s+\d+\/(\d+)/);
+          return (
+            Boolean(stop && !stop.disabled && stop.getClientRects().length > 0) &&
+            Boolean(qr && qr.getClientRects().length > 0) &&
+            Boolean(match && Number(match[1]) > 1)
+          );
+        },
+        undefined,
+        { timeout: SEND_PROGRESS_TIMEOUT_MS },
+      );
+      const fountainProgress = await page.evaluate(
+        () => document.querySelector("[data-testid=send-progress]")?.textContent?.trim() ?? "",
+      );
+      await stopActiveSend(page);
+      return `static QR + multi-frame fountain QR verified (${fountainProgress})`;
     });
 
-    // 5. Receive tab mode switcher (acoustic spectrum & optical viewfinder tabs present).
+    // 6. Receive tab mode switcher (acoustic spectrum & optical viewfinder tabs present).
     await check("receive-modes", async () => {
       await page.waitForSelector("[data-testid=tab-receive]", { timeout: 10_000, state: "visible" });
       await scrollToTestId(page, "tab-receive");
@@ -357,7 +424,43 @@ async function run() {
       return "receive-mode-acoustic and receive-mode-optical verified";
     });
 
-    // 6. Clipboard paste — best effort. Permission denial must not fail the suite.
+    // 7. Mobile viewport (390×844) zero horizontal overflow on Receive & Send tabs.
+    await check("mobile-viewport-layout", async () => {
+      await page.cdp("Emulation.setDeviceMetricsOverride", {
+        width: 390,
+        height: 844,
+        deviceScaleFactor: 2,
+        mobile: true,
+      });
+      try {
+        await page.waitForTimeout(150);
+        const rxMetrics = await page.evaluate(() => ({
+          scrollWidth: document.documentElement.scrollWidth,
+          innerWidth: window.innerWidth,
+        }));
+        assert(
+          rxMetrics.scrollWidth <= rxMetrics.innerWidth + 1,
+          `Receive tab mobile overflow: scrollWidth=${rxMetrics.scrollWidth} > innerWidth=${rxMetrics.innerWidth}`,
+        );
+
+        await page.click("[data-testid=tab-send]", { label: "mobile send tab" });
+        await page.waitForTimeout(150);
+        const txMetrics = await page.evaluate(() => ({
+          scrollWidth: document.documentElement.scrollWidth,
+          innerWidth: window.innerWidth,
+        }));
+        assert(
+          txMetrics.scrollWidth <= txMetrics.innerWidth + 1,
+          `Send tab mobile overflow: scrollWidth=${txMetrics.scrollWidth} > innerWidth=${txMetrics.innerWidth}`,
+        );
+        return `390×844 zero horizontal overflow (rx=${rxMetrics.scrollWidth}/${rxMetrics.innerWidth}, tx=${txMetrics.scrollWidth}/${txMetrics.innerWidth})`;
+      } finally {
+        await page.cdp("Emulation.clearDeviceMetricsOverride");
+        await page.waitForTimeout(100);
+      }
+    });
+
+    // 8. Clipboard paste — best effort. Permission denial must not fail the suite.
     await check("clipboard-paste", async () => {
       await page.click("[data-testid=tab-send]", { label: "return to send tab" });
       const permissions = ["clipboardReadWrite", "clipboardSanitizedWrite"];
@@ -389,13 +492,22 @@ async function run() {
       return "clipboard text pasted into composer";
     });
 
-    // 7. Strict runtime error gate.
+    // 9. Strict runtime error & HTTP >= 400 resource gate.
     await check("no-runtime-errors", async () => {
-      const captured = await page.evaluate(
-        () => window.__sonicdropE2eErrors ?? { pageErrors: [], consoleErrors: [] },
-      );
-      const allPageErrors = [...pageErrors, ...(captured.pageErrors ?? [])];
-      const allConsoleErrors = [...consoleErrors, ...(captured.consoleErrors ?? [])];
+      const captured = await page.evaluate(() => {
+        const errs = window.__e2eErrors ?? { consoleErrors: [], pageErrors: [] };
+        const failedResources = performance
+          .getEntriesByType("resource")
+          .filter((entry) => typeof entry.responseStatus === "number" && entry.responseStatus >= 400)
+          .map((entry) => `${entry.responseStatus} ${entry.name}`);
+        return {
+          consoleErrors: errs.consoleErrors,
+          pageErrors: errs.pageErrors,
+          failedResources,
+        };
+      });
+      const allPageErrors = [...pageErrors, ...captured.pageErrors];
+      const allConsoleErrors = [...consoleErrors, ...captured.consoleErrors];
       assert(
         allPageErrors.length === 0,
         `uncaught pageerror(s): ${allPageErrors.slice(0, 5).join(" | ")}`,
@@ -404,7 +516,11 @@ async function run() {
         allConsoleErrors.length === 0,
         `console.error(s): ${allConsoleErrors.slice(0, 5).join(" | ")}`,
       );
-      return "0 page errors, 0 console errors";
+      assert(
+        captured.failedResources.length === 0,
+        `HTTP >= 400 resource(s): ${captured.failedResources.slice(0, 10).join(" | ")}`,
+      );
+      return "0 page errors, 0 console errors, 0 failed network resources";
     });
   } finally {
     try {

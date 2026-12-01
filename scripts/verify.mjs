@@ -76,6 +76,14 @@ const STEPS = [
     timeoutMs: 120_000,
   },
   {
+    id: "dev-e2e",
+    title: "Dev HTTPS E2E (ego-browser)",
+    command: "bash",
+    args: ["scripts/e2e-dev.sh"],
+    timeoutMs: 480_000,
+    skipInFast: true,
+  },
+  {
     id: "e2e",
     title: "Browser E2E (ego-browser)",
     command: "bash",
