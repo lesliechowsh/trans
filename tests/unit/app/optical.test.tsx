@@ -66,4 +66,54 @@ describe("optical mode in minimalist 2-tab UI", () => {
     await waitFor(() => expect(engineMock.startOpticalReceive).toHaveBeenCalledTimes(1));
     expect(await screen.findByTestId("btn-light-stop")).toBeInTheDocument();
   });
+
+  it("shows 高清极速 / 原图 toggle for selected images and disables 原图 above 4 MB", async () => {
+    const user = userEvent.setup();
+    engineMock.compressImageFile.mockResolvedValueOnce({
+      data: new Uint8Array(64_000),
+      name: "photo.webp",
+      mime: "image/webp",
+      originalSize: 3_200_000,
+      size: 64_000,
+      compressed: true,
+    });
+
+    const { container } = render(<App />);
+    await user.click(screen.getByTestId("tab-send"));
+
+    const imgInput = container.querySelector('input[accept="image/*"]') as HTMLInputElement;
+    expect(imgInput).not.toBeNull();
+
+    const smallBytes = new Uint8Array(200_000);
+    const smallPhoto = new File([smallBytes], "photo.jpg", { type: "image/jpeg" });
+    Object.defineProperty(smallPhoto, "size", { value: 3_200_000 });
+    smallPhoto.arrayBuffer = vi.fn(async () => smallBytes.buffer);
+    await user.upload(imgInput, smallPhoto);
+
+    expect(await screen.findByTestId("img-mode-fast")).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByTestId("img-mode-original")).not.toBeDisabled();
+    expect(screen.getByText(/→/)).toBeInTheDocument();
+
+    await user.click(screen.getByTestId("img-mode-original"));
+    expect(screen.getByTestId("img-mode-original")).toHaveAttribute("aria-checked", "true");
+
+    // Large >4 MB image should keep 高清极速 active and disable 原图
+    engineMock.compressImageFile.mockResolvedValueOnce({
+      data: new Uint8Array(72_000),
+      name: "huge.webp",
+      mime: "image/webp",
+      originalSize: 6_500_000,
+      size: 72_000,
+      compressed: true,
+    });
+    const largeBytes = new Uint8Array(1024);
+    const largePhoto = new File([largeBytes], "huge.jpg", { type: "image/jpeg" });
+    Object.defineProperty(largePhoto, "size", { value: 6_500_000 });
+    largePhoto.arrayBuffer = vi.fn(async () => largeBytes.buffer);
+    await user.upload(imgInput, largePhoto);
+
+    await waitFor(() => expect(screen.getByTestId("img-mode-original")).toBeDisabled());
+    expect(screen.getByTestId("img-mode-fast")).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByText("原图超过 4 MB，已自动使用高清极速")).toBeInTheDocument();
+  });
 });

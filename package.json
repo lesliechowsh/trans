@@ -2,6 +2,7 @@
   "name": "sonicdrop",
   "private": true,
   "version": "0.1.0",
+  "license": "MIT",
   "description": "SonicDrop — transfer clipboard, files and images between phone and computer over sound",
   "type": "module",
   "scripts": {
@@ -26,7 +27,6 @@
     "@noble/hashes": "^2.4.0",
     "@vpalmisano/ggwave": "0.4.3-2",
     "base45-ts": "1.0.3",
-    "browser-image-compression": "^2.0.2",
     "clsx": "^2.1.1",
     "crc-32": "^1.2.2",
     "fflate": "0.8.3",

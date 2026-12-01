@@ -2,37 +2,36 @@
  * Unified SonicDrop 2.0 Session Engine.
  *
  * Coordinates:
- *  - Payload pipeline (`packPayload`, `unpackPayload`, `inspectEnvelope`, `adviseTransport`)
+ *  - Off-main-thread payload pipeline (`packPayloadOffThread`, `unpackPayloadOffThread`, `buildOpticalFramesOffThread`, `compressImageFast`)
  *  - Zero-stall ultrasonic TX/RX (`acoustic.worker.ts`, `MicCapture`, `SoundPlayer`,
  *    compact-text fast-path + self-contained chunk/XOR reassembly + 1 s silent half-duplex ACK
  *    + silent background diagnosis)
- *  - High-speed optical QR TX/RX (`OpticalTransmitter`, `OpticalScanner`, `camera`, `WakeLockManager`, `FountainAssembler`)
+ *  - Adaptive high-speed optical QR TX/RX (`recommendOpticalDensity`, `OpticalTransmitter`,
+ *    `OpticalScanner`, `camera`, `WakeLockManager`, `FountainAssembler`)
  *  - Self-test loopbacks (`runAcousticLoopback`, `runOpticalLoopback`)
  */
 
 import { prepareZXingModule, readBarcodes } from "zxing-wasm/reader";
 import readerWasmUrl from "zxing-wasm/reader/zxing_reader.wasm?url";
-// Vendored: upstream defaults its worker loader to a jsDelivr CDN, which breaks offline PWA.
-import imageCompression from "../vendor/browser-image-compression.js";
+import { measureAudibleLeakageDb } from "../core/acoustic/conditioning";
 import {
   ACK_FRAME_BYTES,
-  ACOUSTIC_PROFILES,
   AcousticChunkAssembler,
   COMPACT_TEXT_MAX_BYTES,
   COMPACT_TEXT_SHORT_MAX,
-  DEFAULT_ACOUSTIC_PROFILE,
   SHORT_FRAME_BYTES,
   STD_FRAME_BYTES,
-  UltrasonicReceiver,
-  UltrasonicTransmitter,
-  clampSafeVolume,
   computeAcousticAckTag,
   encodeAcousticChunks,
-  estimateDurationSec,
-  measureAudibleLeakageDb,
   type AcousticFrameInput,
   type DecodedAcousticFrame,
-} from "../core/acoustic";
+} from "../core/acoustic/framing";
+import {
+  ACOUSTIC_PROFILES,
+  DEFAULT_ACOUSTIC_PROFILE,
+  clampSafeVolume,
+  estimateDurationSec,
+} from "../core/acoustic/profiles";
 import {
   CompactFountainAssembler,
   FOUNTAIN_MTU,
@@ -45,6 +44,7 @@ import {
   decodeOpticalText,
   encodeOpticalText,
   generateQrMatrix,
+  recommendOpticalDensity,
   renderQrMatrixToRgba,
 } from "../core/optical";
 import {
@@ -77,11 +77,15 @@ import {
   OpticalScanner,
   OpticalTransmitter,
   WakeLockManager,
+  buildOpticalFramesOffThread,
+  compressImageFast,
   listVideoDevices,
   openCamera,
+  packPayloadOffThread,
   setTorch,
   stopCamera,
   switchCamera,
+  unpackPayloadOffThread,
   type CameraSession,
 } from "../optical";
 import type {
@@ -219,7 +223,7 @@ export function classifyText(text: string): TextSubkind {
   return detectTextSubkind(text);
 }
 
-/** Pack text, image, file, or multi-file bundle into a verified v3 envelope. */
+/** Pack text, image, file, or multi-file bundle off-thread into a verified v3 envelope. */
 export async function preparePayload(
   input: PackInput,
   options: { passphrase?: string; compress?: boolean } = {},
@@ -227,7 +231,7 @@ export async function preparePayload(
   if (input.kind === "text" && input.text.length === 0) {
     throw new Error("请先输入或粘贴文本内容。");
   }
-  const packed = await packPayload(input, options);
+  const packed = await packPayloadOffThread(input, options);
   if (packed.bytes.length > MAX_MESSAGE_BYTES) {
     throw new Error(`内容大小 ${Math.round(packed.bytes.length / 1024)} KB，超过 4 MB 上限。`);
   }
@@ -235,40 +239,18 @@ export async function preparePayload(
   return registerPayload(packed, textPreview);
 }
 
+/**
+ * Hardware-accelerated off-thread image compression targeting fast optical
+ * transfer (~80 KB default), accepting source photos up to 25 MB.
+ */
 export async function compressImageFile(
   file: File,
-  options: { maxDimension?: number; quality?: number } = {},
+  options: { maxDimension?: number; targetBytes?: number } = {},
 ): Promise<CompressResult> {
-  const original = new Uint8Array(await file.arrayBuffer());
-  try {
-    const compressed = await imageCompression(file, {
-      maxWidthOrHeight: options.maxDimension ?? 2048,
-      initialQuality: options.quality ?? 0.82,
-      useWebWorker: true,
-      maxIteration: 10,
-    });
-    if (compressed && compressed.size > 0 && compressed.size < original.byteLength) {
-      const data = new Uint8Array(await compressed.arrayBuffer());
-      return {
-        data,
-        name: compressed.name || file.name,
-        mime: compressed.type || file.type || "image/jpeg",
-        originalSize: file.size,
-        size: data.byteLength,
-        compressed: true,
-      };
-    }
-  } catch {
-    /* Best-effort compression; keep original image bytes. */
-  }
-  return {
-    data: original,
-    name: file.name,
-    mime: file.type || "application/octet-stream",
-    originalSize: file.size,
-    size: original.byteLength,
-    compressed: false,
-  };
+  return compressImageFast(file, file.name, {
+    maxEdge: options.maxDimension,
+    targetBytes: options.targetBytes,
+  });
 }
 
 export function inspectIncomingEnvelope(bytes: Uint8Array) {
@@ -283,7 +265,7 @@ export async function unpackIncomingEnvelope(
   | { ok: false; wrongPassphrase: boolean; message: string }
 > {
   try {
-    const payload = await unpackPayload(bytes, { passphrase });
+    const payload = await unpackPayloadOffThread(bytes, { passphrase });
     const subkind = payload.text !== undefined ? detectTextSubkind(payload.text) : undefined;
     return { ok: true, payload, subkind };
   } catch (error: unknown) {
@@ -1056,28 +1038,12 @@ export async function startAcousticReceive(
 }
 
 /* ------------------------------------------------------------------ *
- * Optical QR TX (uqr + Path2D OpticalTransmitter + WakeLock)
+ * Adaptive Optical QR TX (pipeline.worker.ts + OpticalTransmitter + WakeLock)
  * ------------------------------------------------------------------ */
 
 export interface StartOpticalSendOptions {
   readonly onProgress?: (progress: OpticalTxProgress) => void;
   readonly onError?: (message: string) => void;
-}
-
-const DEFAULT_OPTICAL_DENSITY = "balanced" as const;
-
-async function buildOpticalFrames(packed: PackedPayload): Promise<string[]> {
-  const preset = OPTICAL_DENSITIES[DEFAULT_OPTICAL_DENSITY];
-  if (packed.bytes.length <= preset.singleFrameMaxBytes) {
-    return [encodeOpticalText("single", packed.bytes)];
-  }
-  await ensureRaptorQ();
-  const message = await FountainMessage.fromEnvelope(packed.bytes, {
-    mtu: preset.mtu,
-    kind: packed.metadata.kind,
-    name: packed.metadata.name,
-  });
-  return message.schedule({ repeatManifestEvery: 6 }).map((pkt) => encodeOpticalText("fountain", pkt));
 }
 
 export async function startOpticalSend(
@@ -1086,8 +1052,10 @@ export async function startOpticalSend(
   options: StartOpticalSendOptions = {},
 ): Promise<OpticalSendController> {
   const packed = lookupPayload(prepared);
-  const preset = OPTICAL_DENSITIES[DEFAULT_OPTICAL_DENSITY];
-  const frames = await buildOpticalFrames(packed);
+  const viewportWidthPx = typeof window !== "undefined" ? window.innerWidth : undefined;
+  const density = recommendOpticalDensity(packed.bytes.length, viewportWidthPx);
+  const preset = OPTICAL_DENSITIES[density];
+  const frames = await buildOpticalFramesOffThread(packed, density, 6);
 
   const wakeLock = new WakeLockManager();
   void wakeLock.acquire();
@@ -1096,7 +1064,7 @@ export async function startOpticalSend(
   let stopped = false;
 
   transmitter.start(frames, {
-    density: DEFAULT_OPTICAL_DENSITY,
+    density,
     fps: preset.targetFps,
     ecc: preset.ecc,
     border: preset.border,
@@ -1321,6 +1289,8 @@ export async function runAcousticLoopback(): Promise<LoopbackReport> {
     const profileId = DEFAULT_ACOUSTIC_PROFILE;
     const profileSpec = ACOUSTIC_PROFILES[profileId];
 
+    // Dynamically import modem so ggwave WASM stays out of the main bundle chunk.
+    const { UltrasonicReceiver, UltrasonicTransmitter } = await import("../core/acoustic/modem");
     const tx = await UltrasonicTransmitter.create({ sampleRate: 48_000 });
     await yieldToBrowser();
 
@@ -1406,7 +1376,7 @@ export async function runOpticalLoopback(): Promise<LoopbackReport> {
     await ensureBrowserZXing();
 
     const packed = await packPayload({ kind: "text", text: sampleText, name: "optical-test.txt" });
-    const preset = OPTICAL_DENSITIES[DEFAULT_OPTICAL_DENSITY];
+    const preset = OPTICAL_DENSITIES.balanced;
     const message = await FountainMessage.fromEnvelope(packed.bytes, {
       mtu: preset.mtu,
       kind: "text",

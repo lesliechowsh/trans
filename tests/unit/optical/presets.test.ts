@@ -25,22 +25,32 @@ describe("optical density presets", () => {
 
     expect(OPTICAL_DENSITIES.robust.mtu).toBe(320);
     expect(OPTICAL_DENSITIES.robust.targetFps).toBe(8);
-    expect(OPTICAL_DENSITIES.balanced.mtu).toBe(400);
-    expect(OPTICAL_DENSITIES.balanced.targetFps).toBe(10);
-    expect(OPTICAL_DENSITIES.balanced.singleFrameMaxBytes).toBe(420);
+    expect(OPTICAL_DENSITIES.balanced.mtu).toBe(640);
+    expect(OPTICAL_DENSITIES.balanced.targetFps).toBe(12);
+    expect(OPTICAL_DENSITIES.balanced.singleFrameMaxBytes).toBe(680);
     expect(OPTICAL_DENSITIES.turbo.mtu).toBe(1096);
+    expect(OPTICAL_DENSITIES.turbo.targetFps).toBe(12);
+    expect(OPTICAL_DENSITIES.turbo.singleFrameMaxBytes).toBe(1140);
   });
 
-  it("recommends density tiers based on payload size", () => {
+  it("recommends density tiers based on payload size and viewport width", () => {
     expect(recommendOpticalDensity(0)).toBe("robust");
     expect(recommendOpticalDensity(-50)).toBe("robust");
     expect(recommendOpticalDensity(Number.NaN)).toBe("robust");
     expect(recommendOpticalDensity(512)).toBe("robust");
     expect(recommendOpticalDensity(1_024)).toBe("robust");
     expect(recommendOpticalDensity(1_025)).toBe("balanced");
-    expect(recommendOpticalDensity(65_536)).toBe("balanced");
-    expect(recommendOpticalDensity(65_537)).toBe("turbo");
+    expect(recommendOpticalDensity(32_768)).toBe("balanced");
+    expect(recommendOpticalDensity(32_769)).toBe("turbo");
     expect(recommendOpticalDensity(1_048_576)).toBe("turbo");
+
+    // Narrow phone screens (< 500 px) stay on "balanced" for large payloads so modules stay crisp.
+    expect(recommendOpticalDensity(100_000, 390)).toBe("balanced");
+    expect(recommendOpticalDensity(100_000, 499)).toBe("balanced");
+    expect(recommendOpticalDensity(100_000, 500)).toBe("turbo");
+    expect(recommendOpticalDensity(100_000, 1280)).toBe("turbo");
+    expect(recommendOpticalDensity(100_000, 0)).toBe("turbo");
+    expect(recommendOpticalDensity(100_000, Number.NaN)).toBe("turbo");
   });
 
   it("estimates optical transfer ETA across single-frame and multi-frame sizes", () => {
@@ -50,7 +60,7 @@ describe("optical density presets", () => {
 
     // Single-frame fast-path
     expect(estimateOpticalEtaSec(200, "robust")).toBe(0.5);
-    expect(estimateOpticalEtaSec(420)).toBe(0.5);
+    expect(estimateOpticalEtaSec(680)).toBe(0.5);
     expect(estimateOpticalEtaSec(1_140, "turbo")).toBe(0.5);
 
     // Multi-frame scaling: higher throughput presets finish large payloads faster

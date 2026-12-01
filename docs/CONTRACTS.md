@@ -102,9 +102,12 @@ N-32..N    32     Raw 32-byte SHA-256 digest of unencrypted raw payload
   - `"SD2S:" + base45(envelope || crc32_be)`: Single-frame static QR fast-path (non-flashing crisp QR for short payloads up to `singleFrameMaxBytes`).
   - `"SD2F:" + base45(fountainPacket)`: Multi-frame RaptorQ fountain droplet.
 - **Adaptive Density Presets (`presets.ts`)**:
-  - `robust`: `mtu = 320`, `8 fps`, `ecc = "L"`, `border = 4`, `singleFrameMaxBytes = 340`
-  - `balanced` (default): `mtu = 400`, `10 fps`, `ecc = "L"`, `border = 4`, `singleFrameMaxBytes = 420` (large crisp modules + 100 ms/frame beats 30 fps camera rolling-shutter tearing)
-  - `turbo`: `mtu = 1096`, `12 fps`, `ecc = "L"`, `border = 4`, `singleFrameMaxBytes = 1140`
+  - `robust` (`<= 1 KiB`): `mtu = 320`, `8 fps`, `ecc = "L"`, `border = 4`, `singleFrameMaxBytes = 340`
+  - `balanced` (`1–32 KiB`, or `> 32 KiB` on phone viewports `< 500 px`): `mtu = 640`, `12 fps`, `ecc = "L"`, `border = 4`, `singleFrameMaxBytes = 680` (`~6.5 KB/s` net)
+  - `turbo` (`> 32 KiB` on wide screens `>= 500 px`): `mtu = 1096`, `12 fps`, `ecc = "L"`, `border = 4`, `singleFrameMaxBytes = 1140` (`~11.2 KB/s` net)
+- **Off-Main-Thread Pipeline & Native Image Compression (`src/workers/pipeline.worker.ts`, `src/optical/image-compress.ts`, `src/optical/pipeline-client.ts`)**:
+  - `compressImageFast` accepts source images up to `25 MiB` (`MAX_IMAGE_SOURCE_BYTES`) and adaptively transcodes via `createImageBitmap` + `OffscreenCanvas.convertToBlob` (`image/webp` with automatic `image/jpeg` fallback, step-down `maxEdge: 1440 → 1080`, `q: 0.78 → 0.62 → 0.48`) targeting `<= 80 KiB` (`FAST_IMAGE_TARGET_BYTES`), never exceeding original size.
+  - `packPayloadOffThread`, `unpackPayloadOffThread`, `buildOpticalFramesOffThread`, and `compressImageOffThread` execute in `pipeline.worker.ts` with `Transferable` buffers and fall back directly when `Worker` is unavailable.
 - **Zero-jank TX & RX (`src/optical/`)**:
   - TX (`OpticalTransmitter`): synchronous `uqr` matrix + single batched `Path2D` canvas draw (`#000000` on `#FFFFFF`), static mode renders once with zero `rAF` churn; never rendered before user starts sending.
   - RX (`OpticalScanner`): `video.requestVideoFrameCallback` → native `BarcodeDetector` fast-path with automatic fallback to `optical-rx.worker.ts` (`zxing-wasm/reader`, self-hosted `.wasm` via `?url`) both when unsupported and after 20 consecutive native miss frames, emitting live AR `QuadPosition` corners.
@@ -120,9 +123,9 @@ All 10 automated gates run via `bun run verify` (see [`AGENTS.md`](../AGENTS.md)
 2. `bun run lint`: `eslint . --max-warnings=0`
 3. `bun run test:coverage`: Vitest + `fast-check` with `istanbul` per-file thresholds (`src/core/**/*.ts`: lines ≥ 90%, statements ≥ 90%, functions ≥ 90%, branches ≥ 85%)
 4. `bun run build`: Vite + `vite-plugin-pwa` (strips unused `zxing-wasm` CDN string in both main & worker pipelines via `stripZxingCdnPlugin`)
-5. `bun run artifacts`: `scripts/check-artifacts.mjs` (manifest, icons, `sw.js` WASM precache, `pcm-tap.worklet.js`, size budgets, zero third-party CDN origins, `src/vendor/**/*.js` native ESM export + zero dangling `sourceMappingURL`)
+5. `bun run artifacts`: `scripts/check-artifacts.mjs` (manifest, icons, hard-enforced `sw.js` `raptorq_bg*.wasm` + `zxing_reader*.wasm` + `pcm-tap.worklet.js` precache with zero duplicate URLs, size budgets, zero third-party CDN origins, `src/vendor/**/*.js` native ESM export + zero dangling `sourceMappingURL`, root MIT `LICENSE`, and zero-PII/home-path privacy scan across tracked files, `git log --all`, and local git config)
 6. `bun run e2e:dev`: `scripts/e2e-dev.sh` + `scripts/e2e-dev.mjs` via `ego-browser` against live `HTTPS=1 vite` (`dev:https` ultrasonic TX, static & high-entropy multi-frame fountain QR, AES-256-GCM passphrase flow, acoustic/optical loopbacks, zero console/page/HTTP≥400 errors, zero Vite server log errors, `.verify/e2e-dev.png`)
-7. `bun run e2e`: `scripts/e2e-browser.sh` + `scripts/e2e-browser.mjs` via `ego-browser` against production `vite preview` (verifies `acoustic-loopback` with `leakageDbc <= -70`, `optical-loopback`, ultrasonic & multi-frame fountain QR TX, 2-tab Send/Receive flow, mobile `390×844` zero horizontal overflow, zero console/page/HTTP≥400 errors, `.verify/e2e.png`)
-8. `bun run mutation`: `scripts/mutation-check.mjs` + `scripts/mutants.mjs` (23 semantic mutants across acoustic, optical, pipeline, and fountain invariants must all be KILLED; whitespace control mutant must SURVIVE)
+7. `bun run e2e`: `scripts/e2e-browser.sh` + `scripts/e2e-browser.mjs` via `ego-browser` against production `vite preview` (verifies `acoustic-loopback` with `leakageDbc <= -70`, `optical-loopback`, ultrasonic & multi-frame fountain QR TX, 2-tab Send/Receive flow, mobile `390×844` zero horizontal overflow, real CDP offline cold-reload + offline optical loopback via `pwa-offline-reload`, zero console/page/HTTP≥400 errors, `.verify/e2e.png`)
+8. `bun run mutation`: `scripts/mutation-check.mjs` + `scripts/mutants.mjs` (26 semantic mutants across acoustic, optical, pipeline, and fountain invariants must all be KILLED; whitespace control mutant must SURVIVE)
 9. `bun run selftest:verifier`: proves mutation harness distinguishes weak vs strong tests
 10. `shipping`: `scripts/check-shipping-build.mjs` rebuilds without `VITE_E2E` and asserts zero `__sonicdrop` references in `dist/assets/*.js`

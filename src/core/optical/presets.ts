@@ -36,12 +36,12 @@ export const OPTICAL_DENSITIES: Readonly<Record<OpticalDensityId, OpticalDensity
   balanced: {
     id: "balanced",
     label: "均衡",
-    // 400 = 50 * 8 (QR v14 large crisp modules) @ 10 fps (100 ms/frame beats rolling shutter).
-    mtu: 400,
-    targetFps: 10,
+    // 640 = 80 * 8 (QR v18 crisp modules) @ 12 fps (~6.5 KB/s net).
+    mtu: 640,
+    targetFps: 12,
     ecc: "L",
     border: 4,
-    singleFrameMaxBytes: 420,
+    singleFrameMaxBytes: 680,
   },
   turbo: {
     id: "turbo",
@@ -71,13 +71,25 @@ export function getOpticalPreset(id: OpticalDensityId): OpticalDensityPreset {
 /**
  * Recommend an optical density tier for a packed payload size:
  *  - <= 1 KiB  -> "robust" (large modules, instant lock on any phone/webcam)
- *  - <= 64 KiB -> "balanced" (sweet spot of throughput and reliability)
- *  - > 64 KiB  -> "turbo" (minimizes total frame count for large files)
+ *  - <= 32 KiB -> "balanced" (640 B @ 12 fps, sweet spot of speed and reliability)
+ *  - > 32 KiB  -> "balanced" on narrow phone viewports (< 500 px) to keep QR modules
+ *                 comfortably readable; "turbo" (1096 B @ 12 fps) on larger screens.
  */
-export function recommendOpticalDensity(payloadBytes: number): OpticalDensityId {
+export function recommendOpticalDensity(
+  payloadBytes: number,
+  viewportWidthPx?: number,
+): OpticalDensityId {
   const safeBytes = Number.isFinite(payloadBytes) && payloadBytes > 0 ? payloadBytes : 0;
   if (safeBytes <= 1_024) return "robust";
-  if (safeBytes <= 65_536) return "balanced";
+  if (safeBytes <= 32_768) return "balanced";
+  if (
+    viewportWidthPx !== undefined &&
+    Number.isFinite(viewportWidthPx) &&
+    viewportWidthPx > 0 &&
+    viewportWidthPx < 500
+  ) {
+    return "balanced";
+  }
   return "turbo";
 }
 

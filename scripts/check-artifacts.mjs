@@ -10,6 +10,7 @@
  * vite.config.ts (`maximumFileSizeToCacheInBytes: 6 MiB`) with headroom for the
  * self-hosted WASM codecs (`raptorq`, `zxing-wasm`, `ggwave`).
  */
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -240,16 +241,142 @@ function main() {
     }
   }
 
-  // --- Service worker must precache offline WASM codecs ---------------------
+  // --- Service worker must precache offline WASM codecs & worklet with zero duplicates ---
   // Without them the first reload after going offline cannot decode anything.
   if (swPath && existsSync(swPath)) {
     const sw = readFileSync(swPath, "utf8");
-    if (!/raptorq_bg/i.test(sw)) {
-      warn("sw.js does not appear to precache raptorq_bg*.wasm; first offline reload may fail");
+    const precacheMatch = sw.match(/precacheAndRoute\s*\(\s*\[([\s\S]*?)\]/);
+    if (!precacheMatch) {
+      fail("sw.js does not contain a Workbox precacheAndRoute([...]) manifest");
+    } else {
+      const precacheUrls = [...precacheMatch[1].matchAll(/url\s*:\s*["']([^"']+)["']/g)].map(
+        (m) => m[1],
+      );
+      const seen = new Set();
+      const duplicates = new Set();
+      for (const url of precacheUrls) {
+        if (seen.has(url)) duplicates.add(url);
+        else seen.add(url);
+      }
+      facts.precache = {
+        count: precacheUrls.length,
+        uniqueCount: seen.size,
+        duplicates: [...duplicates],
+      };
+      if (duplicates.size > 0) {
+        fail(`sw.js contains duplicate precache URL(s): ${[...duplicates].join(", ")}`);
+      }
+      if (!precacheUrls.some((url) => /raptorq_bg.*\.wasm$/i.test(url))) {
+        fail("sw.js does not precache raptorq_bg*.wasm; offline fountain decoding will fail");
+      }
+      if (!precacheUrls.some((url) => /zxing_reader.*\.wasm$/i.test(url))) {
+        fail("sw.js does not precache zxing_reader*.wasm; offline optical scanning will fail");
+      }
+      if (!precacheUrls.some((url) => /(?:^|\/)pcm-tap\.worklet\.js$/i.test(url))) {
+        fail("sw.js does not precache pcm-tap.worklet.js; offline ultrasonic receive will fail");
+      }
     }
-    if (!/zxing_reader/i.test(sw)) {
-      warn("sw.js does not appear to precache zxing_reader*.wasm; offline optical scanning may fail");
+  }
+
+  // --- Open-source hygiene: LICENSE & zero personal-identity/path leakage ---
+  const licensePath = path.join(ROOT, "LICENSE");
+  const licenseExists = existsSync(licensePath) && statSync(licensePath).size >= 100;
+  if (!licenseExists) {
+    fail("root LICENSE file missing or empty");
+  }
+
+  const FORBIDDEN_HANDLE_RE = new RegExp(["yi", "lu"].join(""), "i");
+  const MACOS_HOME_RE = new RegExp(["/", "Users", "/"].join(""));
+  const LINUX_HOME_RE = new RegExp(["/", "home", "/[a-z0-9_-]+/"].join(""), "i");
+  const WINDOWS_HOME_RE = new RegExp(["C:", "\\\\Users", "\\\\"].join(""), "i");
+  const TRACKED_PRIVACY_RULES = [
+    { label: "personal handle", re: FORBIDDEN_HANDLE_RE },
+    { label: "macOS home directory path", re: MACOS_HOME_RE },
+    { label: "Linux home directory path", re: LINUX_HOME_RE },
+    { label: "Windows home directory path", re: WINDOWS_HOME_RE },
+  ];
+  const GIT_PRIVACY_RULES = [
+    { label: "personal handle", re: FORBIDDEN_HANDLE_RE },
+    { label: "macOS home directory path", re: MACOS_HOME_RE },
+  ];
+  const BINARY_EXT_RE = /\.(png|jpe?g|webp|avif|gif|ico|wasm|woff2?|ttf|otf|zip|pdf|mp3|wav)$/i;
+
+  if (existsSync(path.join(ROOT, ".git"))) {
+    let trackedFilesScanned = 0;
+    let commitsScanned = 0;
+    let localGitIdentityChecked = false;
+    try {
+      const trackedOut = execFileSync("git", ["ls-files", "-z"], {
+        cwd: ROOT,
+        encoding: "utf8",
+        maxBuffer: 16 * 1024 * 1024,
+      });
+      const trackedFiles = trackedOut.split("\0").filter(Boolean);
+      for (const relPath of trackedFiles) {
+        if (BINARY_EXT_RE.test(relPath)) continue;
+        const absPath = path.join(ROOT, relPath);
+        if (!existsSync(absPath)) continue;
+        const buf = readFileSync(absPath);
+        if (buf.includes(0)) continue;
+        trackedFilesScanned += 1;
+        let text = buf.toString("utf8");
+        if (relPath === "bun.lock") {
+          // Strip npm SHA-512 base64 integrity hashes so coincidental 4-char
+          // substrings never false-positive while all metadata/URLs are scanned.
+          text = text.replace(/sha512-[A-Za-z0-9+/=]+/g, "sha512-REDACTED");
+        }
+        for (const rule of TRACKED_PRIVACY_RULES) {
+          if (rule.re.test(text)) {
+            fail(`privacy gate: tracked file "${relPath}" contains forbidden ${rule.label}`);
+          }
+        }
+      }
+
+      const logOut = execFileSync(
+        "git",
+        ["log", "--all", "--format=%H%x09%an%x09%ae%x09%cn%x09%ce%x09%s%x09%b%x1e"],
+        { cwd: ROOT, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 },
+      );
+      const commits = logOut.split("\x1e").filter((entry) => entry.trim().length > 0);
+      commitsScanned = commits.length;
+      for (const entry of commits) {
+        const hash = entry.trim().slice(0, 10);
+        for (const rule of GIT_PRIVACY_RULES) {
+          if (rule.re.test(entry)) {
+            fail(`privacy gate: git commit ${hash} metadata/message contains forbidden ${rule.label}`);
+          }
+        }
+      }
+
+      for (const key of ["user.name", "user.email"]) {
+        let value = "";
+        try {
+          value = execFileSync("git", ["config", "--local", "--get", key], {
+            cwd: ROOT,
+            encoding: "utf8",
+            stdio: ["ignore", "pipe", "ignore"],
+          }).trim();
+        } catch {
+          // Local override not set — fall through cleanly.
+        }
+        if (value) {
+          for (const rule of GIT_PRIVACY_RULES) {
+            if (rule.re.test(value)) {
+              fail(`privacy gate: git config --local ${key} contains forbidden ${rule.label}`);
+            }
+          }
+        }
+      }
+      localGitIdentityChecked = true;
+    } catch (error) {
+      fail(`privacy gate failed to inspect git metadata: ${error instanceof Error ? error.message : String(error)}`);
     }
+    facts.privacy = {
+      licensePresent: licenseExists,
+      trackedFilesScanned,
+      commitsScanned,
+      localGitIdentityChecked,
+    };
   }
 
   // --- Vendored JS hygiene (ESM exports in src/vendor + no dangling sourcemaps) ---

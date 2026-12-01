@@ -40,14 +40,22 @@ import { useObjectUrl } from "../useObjectUrl";
 import {
   ACOUSTIC_AUTO_BYTES,
   ACOUSTIC_MAX_BYTES,
-  COMPRESS_THRESHOLD_BYTES,
+  MAX_IMAGE_SOURCE_BYTES,
   MAX_MESSAGE_BYTES,
   bytesToBlob,
+  estimateOpticalSeconds,
   formatBytes,
   kindLabel,
   subkindLabel,
 } from "../util";
 import { KindIcon, ProgressBar, StatusPill } from "./ui";
+
+interface ImageVariant {
+  readonly data: Uint8Array;
+  readonly name: string;
+  readonly mime: string;
+  readonly size: number;
+}
 
 interface SelectedBinaryDraft {
   readonly kind: "image" | "file" | "bundle";
@@ -56,6 +64,10 @@ interface SelectedBinaryDraft {
   readonly size: number;
   readonly originalSize?: number;
   readonly compressedImage?: boolean;
+  readonly imageMode?: "fast" | "original";
+  readonly fastImage?: ImageVariant;
+  readonly originalImage?: ImageVariant;
+  readonly originalTooLarge?: boolean;
   readonly data?: Uint8Array;
   readonly files?: readonly BundleFileInput[];
 }
@@ -377,26 +389,58 @@ export function SendView() {
       try {
         if (files.length === 1) {
           const file = files[0]!;
-          if (file.size > MAX_MESSAGE_BYTES) {
-            pushToast("文件超过 4 MB 上限，暂不支持发送", "error");
-            return;
-          }
           const isImage = file.type.startsWith("image/");
-          if (isImage && settings.autoCompress && file.size > COMPRESS_THRESHOLD_BYTES) {
-            const compressed = await engine.compressImageFile(file);
-            setBinaryDraft({
-              kind: "image",
+          if (isImage) {
+            if (file.size > MAX_IMAGE_SOURCE_BYTES) {
+              pushToast("图片超过 25 MB 上限，暂不支持发送", "error");
+              return;
+            }
+            const originalTooLarge = file.size > MAX_MESSAGE_BYTES;
+            const [compressed, rawOriginal] = await Promise.all([
+              engine.compressImageFile(file),
+              originalTooLarge ? Promise.resolve(null) : file.arrayBuffer().then((buf) => new Uint8Array(buf)),
+            ]);
+            if (compressed.size > MAX_MESSAGE_BYTES) {
+              pushToast("压缩后仍超过 4 MB 上限，请换一张更小的图片", "error");
+              return;
+            }
+            const fastVariant: ImageVariant = {
+              data: compressed.data,
               name: compressed.name,
               mime: compressed.mime,
               size: compressed.size,
-              originalSize: compressed.originalSize,
-              compressedImage: compressed.compressed,
-              data: compressed.data,
+            };
+            const originalVariant: ImageVariant | undefined = rawOriginal
+              ? {
+                  data: rawOriginal,
+                  name: file.name,
+                  mime: file.type || "application/octet-stream",
+                  size: rawOriginal.byteLength,
+                }
+              : undefined;
+            const useFast = settings.autoCompress || originalTooLarge || !originalVariant;
+            const active = useFast ? fastVariant : originalVariant;
+            setBinaryDraft({
+              kind: "image",
+              name: active.name,
+              mime: active.mime,
+              size: active.size,
+              originalSize: file.size,
+              compressedImage: useFast && compressed.compressed,
+              imageMode: useFast ? "fast" : "original",
+              fastImage: fastVariant,
+              originalImage: originalVariant,
+              originalTooLarge,
+              data: active.data,
             });
           } else {
+            if (file.size > MAX_MESSAGE_BYTES) {
+              pushToast("文件超过 4 MB 上限，暂不支持发送", "error");
+              return;
+            }
             const data = new Uint8Array(await file.arrayBuffer());
             setBinaryDraft({
-              kind: isImage ? "image" : "file",
+              kind: "file",
               name: file.name,
               mime: file.type || "application/octet-stream",
               size: data.byteLength,
@@ -644,6 +688,28 @@ export function SendView() {
     setSendChannel(choice);
   };
 
+  const handleImageModePick = (mode: "fast" | "original") => {
+    setBinaryDraft((prev) => {
+      if (!prev || prev.kind !== "image") return prev;
+      if (mode === "original" && (!prev.originalImage || prev.originalTooLarge)) return prev;
+      const target = mode === "fast" ? prev.fastImage : prev.originalImage;
+      if (!target) return prev;
+      return {
+        ...prev,
+        imageMode: mode,
+        name: target.name,
+        mime: target.mime,
+        size: target.size,
+        data: target.data,
+        compressedImage: mode === "fast" && prev.originalSize !== undefined && target.size < prev.originalSize,
+      };
+    });
+    if (prepared) {
+      engine.forgetPayload(prepared);
+      setPrepared(null);
+    }
+  };
+
   const clearDraft = () => {
     stopActive();
     setAcknowledged(false);
@@ -760,31 +826,82 @@ export function SendView() {
           </div>
 
           {binaryDraft ? (
-            <div className="flex items-start gap-3 rounded-2xl border border-beacon/30 bg-beacon/8 p-3.5">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-beacon/20 text-beacon">
-                {binaryDraft.kind === "bundle" ? (
-                  <FolderArchive className="h-5 w-5" aria-hidden="true" />
-                ) : (
-                  <KindIcon kind={binaryDraft.kind} className="h-5 w-5" />
-                )}
+            <div className="flex flex-col gap-3 rounded-2xl border border-beacon/30 bg-beacon/8 p-3.5">
+              <div className="flex items-start gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-beacon/20 text-beacon">
+                  {binaryDraft.kind === "bundle" ? (
+                    <FolderArchive className="h-5 w-5" aria-hidden="true" />
+                  ) : (
+                    <KindIcon kind={binaryDraft.kind} className="h-5 w-5" />
+                  )}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-semibold text-ink">{binaryDraft.name}</p>
+                  <p className="mt-0.5 text-xs tabular text-muted">
+                    {binaryDraft.kind === "image" &&
+                    binaryDraft.imageMode === "fast" &&
+                    binaryDraft.originalSize &&
+                    binaryDraft.size < binaryDraft.originalSize
+                      ? `${formatBytes(binaryDraft.originalSize)} → ${formatBytes(binaryDraft.size)} · 约 ${estimateOpticalSeconds(binaryDraft.size)} 秒`
+                      : `${kindLabel(binaryDraft.kind)} · ${formatBytes(binaryDraft.size)} · 约 ${estimateOpticalSeconds(binaryDraft.size)} 秒`}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setBinaryDraft(null)}
+                  aria-label="移除文件"
+                  className="btn-ghost h-8 w-8 rounded-xl p-0"
+                >
+                  <X className="h-4 w-4" aria-hidden="true" />
+                </button>
               </div>
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-semibold text-ink">{binaryDraft.name}</p>
-                <p className="mt-0.5 text-xs tabular text-muted">
-                  {kindLabel(binaryDraft.kind)} · {formatBytes(binaryDraft.size)}
-                  {binaryDraft.compressedImage && binaryDraft.originalSize
-                    ? `（已压缩）`
-                    : ""}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setBinaryDraft(null)}
-                aria-label="移除文件"
-                className="btn-ghost h-8 w-8 rounded-xl p-0"
-              >
-                <X className="h-4 w-4" aria-hidden="true" />
-              </button>
+
+              {binaryDraft.kind === "image" && binaryDraft.fastImage ? (
+                <div className="flex flex-col gap-1.5">
+                  <div
+                    role="radiogroup"
+                    aria-label="图片清晰度"
+                    className="grid grid-cols-2 gap-1.5 rounded-xl border border-white/8 bg-[#050e1a]/55 p-1"
+                  >
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={binaryDraft.imageMode !== "original"}
+                      data-testid="img-mode-fast"
+                      onClick={() => handleImageModePick("fast")}
+                      className={clsx(
+                        "rounded-lg py-1.5 text-xs font-medium transition",
+                        binaryDraft.imageMode !== "original"
+                          ? "bg-sonic/18 text-sonic-soft ring-1 ring-sonic/45"
+                          : "text-muted hover:bg-white/5 hover:text-ink",
+                      )}
+                    >
+                      高清极速
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={binaryDraft.imageMode === "original"}
+                      data-testid="img-mode-original"
+                      disabled={Boolean(binaryDraft.originalTooLarge || !binaryDraft.originalImage)}
+                      onClick={() => handleImageModePick("original")}
+                      className={clsx(
+                        "rounded-lg py-1.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-45",
+                        binaryDraft.imageMode === "original"
+                          ? "bg-beacon/20 text-beacon ring-1 ring-beacon/45"
+                          : "text-muted hover:bg-white/5 hover:text-ink",
+                      )}
+                    >
+                      原图
+                    </button>
+                  </div>
+                  {binaryDraft.originalTooLarge ? (
+                    <p className="text-[11px] text-amber-200/90">
+                      原图超过 4 MB，已自动使用高清极速
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
           ) : (
             <div>

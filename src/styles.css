@@ -363,6 +363,10 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+.safe-top {
+  padding-top: env(safe-area-inset-top);
+}
+
 .safe-bottom {
   padding-bottom: max(0.65rem, env(safe-area-inset-bottom));
 }

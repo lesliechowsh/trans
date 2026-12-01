@@ -14,9 +14,9 @@ Every change must pass **`bun run verify`** (10 automated gates, zero skips):
 | 2 | `lint` | `bun run lint` | `eslint . --max-warnings=0` |
 | 3 | `unit` | `bun run test:coverage` | Vitest + `fast-check`, Istanbul `perFile` ≥ `90/90/90/85` on `src/core/**/*.ts` |
 | 4 | `build` | `VITE_E2E=1 bun run build` | Vite + `vite-plugin-pwa` production bundle |
-| 5 | `artifacts` | `bun run artifacts` | PWA manifest/icons, `sw.js` WASM precache, `pcm-tap.worklet.js`, size budgets, zero CDN origins, `src/vendor/**/*.js` ESM export + zero dangling `sourceMappingURL` |
+| 5 | `artifacts` | `bun run artifacts` | PWA manifest/icons, hard-enforced `sw.js` WASM + worklet precache (zero duplicate URLs), size budgets, zero CDN origins, `src/vendor/**/*.js` ESM export + zero dangling `sourceMappingURL`, root MIT `LICENSE`, and zero-PII/home-path privacy scan across tracked files, `git log --all`, and local git config |
 | 6 | `dev-e2e` | `bun run e2e:dev` | Live `dev:https` (`HTTPS=1 vite`) browser flows via `ego-browser`: zero-jargon consumer UI & no pre-send placeholder QR, ultrasonic TX, static & multi-frame high-entropy fountain QR, password encryption, loopbacks (`leakageDbc <= -70`), zero console/page/HTTP≥400 errors, zero Vite server log errors, `.verify/e2e-dev.png` |
-| 7 | `e2e` | `bun run e2e` | Production `vite preview` via `ego-browser`: zero-jargon consumer UI & no pre-send placeholder QR, acoustic (`leakageDbc <= -70`) & optical loopbacks, ultrasonic & multi-frame fountain QR TX, CDP network/error checks, mobile `390×844` zero horizontal overflow, `.verify/e2e.png` |
+| 7 | `e2e` | `bun run e2e` | Production `vite preview` via `ego-browser`: zero-jargon consumer UI & no pre-send placeholder QR, acoustic (`leakageDbc <= -70`) & optical loopbacks, ultrasonic & multi-frame fountain QR TX, CDP network/error checks, mobile `390×844` zero horizontal overflow, real CDP offline cold-reload PWA verification (`pwa-offline-reload`), `.verify/e2e.png` |
 | 8 | `mutation` | `bun run mutation` | All 26 semantic mutants in `scripts/mutants.mjs` KILLED; whitespace control SURVIVES |
 | 9 | `self-test` | `bun run selftest:verifier` | Proves mutation harness distinguishes weak vs. strong test fixtures |
 | 10 | `shipping` | `scripts/check-shipping-build.mjs` | Rebuilds without `VITE_E2E` and asserts zero `__sonicdrop` in `dist/assets/*.js` |
@@ -35,8 +35,10 @@ Every change must pass **`bun run verify`** (10 automated gates, zero skips):
 
 ## 3. Wheel-First Architecture & Vite Dev/Build Gotchas
 
-- **Prefer mature offline WASM/ESM libraries** (`@vpalmisano/ggwave`, `zxing-wasm`, `uqr`, `base45-ts`, `fflate`, `raptorq`); never hand-roll DSP modems, FEC, or QR codecs.
-- **Zero third-party CDNs in `dist/`**: Both `plugins` and `worker.plugins` in `vite.config.ts` MUST run `stripZxingCdnPlugin()` so `zxing-wasm`'s unused jsDelivr fallback URL never leaks into main or worker bundles.
+- **Prefer mature offline WASM/ESM libraries** (`@vpalmisano/ggwave`, `zxing-wasm`, `uqr`, `base45-ts`, `fflate`, `raptorq`) and native platform APIs (`createImageBitmap` + `OffscreenCanvas.convertToBlob` in `src/workers/pipeline.worker.ts` for zero-dependency hardware-accelerated image compression); never hand-roll DSP modems, FEC, or QR codecs.
+- **Off-main-thread pipeline & adaptive optical density**: Heavy payload packing/unpacking, RaptorQ fountain scheduling, and adaptive image compression run inside `src/workers/pipeline.worker.ts` with `Transferable` buffers; optical density auto-scales via `recommendOpticalDensity(payloadBytes, viewportWidthPx)` (`robust` 320 B @ 8 fps → `balanced` 640 B @ 12 fps → `turbo` 1096 B @ 12 fps on wide screens).
+- **Zero third-party CDNs & deduplicated offline PWA precache**: Both `plugins` and `worker.plugins` in `vite.config.ts` MUST run `stripZxingCdnPlugin()`. Do not duplicate Workbox `globPatterns` entries in `includeAssets`; `scripts/check-artifacts.mjs` hard-fails on duplicate precache URLs or missing `raptorq_bg*.wasm` / `zxing_reader*.wasm` / `pcm-tap.worklet.js`, and `scripts/e2e-browser.mjs` verifies a true CDP offline cold-reload + offline optical loopback.
+- **Open-source privacy hygiene**: Root `LICENSE` (MIT) must stay present, and `scripts/check-artifacts.mjs` enforces zero personal handles or local home-directory paths across all tracked files, `git log --all`, and local git config.
 - **Vendor module split**:
   - `src/vendor/*.js` MUST be native ESM (`export default` / `export `) with **no dangling `//# sourceMappingURL=`** (Vite dev throws transform/sourcemap errors on UMD or missing `.map` files; enforced by `check-artifacts.mjs`).
   - `public/vendor/*.js` stays UMD for Web Worker `importScripts`.

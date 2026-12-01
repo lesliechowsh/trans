@@ -48,16 +48,19 @@ export default defineConfig({
     ...(process.env.HTTPS ? [basicSsl({ domains: certificateDomains() })] : []),
     VitePWA({
       registerType: "autoUpdate",
-      includeAssets: ["icons/*.png", "apple-touch-icon.png", "pcm-tap.worklet.js"],
+      includeManifestIcons: false,
       manifest: {
+        id: "/",
         name: "声传 SonicDrop",
         short_name: "声传",
         description: "用无声超声波与光码在手机和电脑之间传剪贴板、文件与图片",
         lang: "zh-CN",
+        categories: ["utilities", "productivity"],
         theme_color: "#07111f",
         background_color: "#07111f",
         display: "standalone",
         orientation: "any",
+        scope: "/",
         start_url: "/",
         icons: [
           { src: "/icons/icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" },
@@ -65,7 +68,7 @@ export default defineConfig({
           { src: "/icons/icon-maskable-512.png", sizes: "512x512", type: "image/png", purpose: "maskable" },
         ],
         share_target: {
-          action: "./",
+          action: "/",
           method: "GET",
           params: {
             title: "title",

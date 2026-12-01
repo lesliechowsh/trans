@@ -1,5 +1,7 @@
-import { Mic, MicOff, Radio, Settings2 } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Mic, MicOff, Radio, Settings2, WifiOff } from "lucide-react";
 import clsx from "clsx";
+import * as engine from "../engine";
 import { useAppStore } from "../store";
 import {
   startAcousticReceiveService,
@@ -11,16 +13,33 @@ export function Header({ onOpenSettings }: { onOpenSettings: () => void }) {
   const receiveStarting = useAppStore((state) => state.receiveStarting);
   const receiveError = useAppStore((state) => state.receiveError);
 
+  const [offline, setOffline] = useState(
+    () => typeof navigator !== "undefined" && navigator.onLine === false,
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onOnline = () => setOffline(false);
+    const onOffline = () => setOffline(true);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    };
+  }, []);
+
   const toggleMic = () => {
     if (listening || receiveStarting) {
       void stopAcousticReceiveService();
     } else {
+      engine.primeAudio();
       void startAcousticReceiveService();
     }
   };
 
   return (
-    <header className="sticky top-0 z-30 border-b border-white/6 bg-[#07111f]/75 backdrop-blur-xl">
+    <header className="safe-top sticky top-0 z-30 border-b border-white/6 bg-[#07111f]/75 backdrop-blur-xl">
       <div className="mx-auto flex w-full max-w-3xl items-center justify-between gap-3 px-4 py-3">
         <div className="flex min-w-0 items-center gap-2.5">
           <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-beacon/30 via-sonic/25 to-sonic-soft/20 ring-1 ring-sonic/35">
@@ -40,6 +59,16 @@ export function Header({ onOpenSettings }: { onOpenSettings: () => void }) {
         </div>
 
         <div className="flex items-center gap-2">
+          {offline ? (
+            <span
+              data-testid="offline-badge"
+              className="inline-flex items-center gap-1 rounded-full border border-emerald-400/35 bg-emerald-400/12 px-2.5 py-1 text-[11px] font-medium text-emerald-200"
+            >
+              <WifiOff className="h-3 w-3" aria-hidden="true" />
+              离线可用
+            </span>
+          ) : null}
+
           <button
             type="button"
             data-testid="header-mic-status"

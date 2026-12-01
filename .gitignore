@@ -8,3 +8,8 @@ playwright-report
 *.log
 .tmp
 .verify
+.env
+.env.*
+!.env.example
+*.pem
+*.key

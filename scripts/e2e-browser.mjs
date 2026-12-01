@@ -14,8 +14,9 @@
  *   6. Receive tab mode switcher (`receive-mode-acoustic` / `receive-mode-optical`)
  *   7. Mobile viewport (`390×844`) zero horizontal overflow on Receive & Send tabs
  *   8. Clipboard paste path where permissions allow (best effort, SKIP otherwise)
- *   9. Zero uncaught page errors, console errors, unhandled rejections, or HTTP >= 400 resources
- *  10. Screenshot → `.verify/e2e.png` and structured E2E_RESULT output
+ *   9. True offline PWA cold-reload via CDP Network.emulateNetworkConditions + offline optical loopback
+ *  10. Zero uncaught page errors, console errors, unhandled rejections, or HTTP >= 400 resources
+ *  11. Screenshot → `.verify/e2e.png` and structured E2E_RESULT output
  */
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -648,7 +649,119 @@ async function run() {
       return "clipboard text pasted into composer";
     });
 
-    // 10. Strict runtime error & HTTP >= 400 resource gate.
+    // 10. Real CDP offline cold-reload PWA verification:
+    //     assert active Service Worker + WASM/worklet in Cache Storage, cut network via CDP,
+    //     cold-reload offline, and verify optical loopback succeeds 100% offline.
+    await check("pwa-offline-reload", async () => {
+      // Snapshot any errors recorded before reload so nothing is lost on document reset.
+      const preReloadErrors = await page.evaluate(
+        () => window.__e2eErrors ?? { consoleErrors: [], pageErrors: [] },
+      );
+      pageErrors.push(...preReloadErrors.pageErrors);
+      consoleErrors.push(...preReloadErrors.consoleErrors);
+
+      const swReady = await page.evaluate(async () => {
+        if (!("serviceWorker" in navigator)) return { supported: false };
+        const reg = await Promise.race([
+          navigator.serviceWorker.ready,
+          new Promise((_, reject) =>
+            setTimeout(() => reject(new Error("serviceWorker.ready timed out")), 15_000),
+          ),
+        ]);
+        return {
+          supported: true,
+          hasActive: Boolean(reg?.active),
+          controlled: Boolean(navigator.serviceWorker.controller),
+        };
+      });
+      assert(swReady.supported, "navigator.serviceWorker is not supported in browser");
+      assert(swReady.hasActive, "service worker registration has no active worker");
+
+      if (!swReady.controlled) {
+        await page.reload({ timeout: LOAD_TIMEOUT_MS, waitUntil: "load" });
+        await page.waitForSelector("[data-testid=app-title]", {
+          timeout: 15_000,
+          state: "visible",
+        });
+        const controlledAfterReload = await page.evaluate(async () => {
+          await navigator.serviceWorker.ready;
+          return Boolean(navigator.serviceWorker.controller);
+        });
+        assert(controlledAfterReload, "service worker did not claim page after reload");
+      }
+
+      const cachedUrls = await page.evaluate(async () => {
+        const names = await caches.keys();
+        const urls = [];
+        for (const name of names) {
+          const cache = await caches.open(name);
+          const requests = await cache.keys();
+          for (const req of requests) urls.push(req.url);
+        }
+        return urls;
+      });
+      assert(
+        cachedUrls.some((url) => /raptorq_bg/i.test(url)),
+        `Cache Storage missing raptorq_bg WASM (entries=${cachedUrls.length})`,
+      );
+      assert(
+        cachedUrls.some((url) => /zxing_reader/i.test(url)),
+        `Cache Storage missing zxing_reader WASM (entries=${cachedUrls.length})`,
+      );
+      assert(
+        cachedUrls.some((url) => /pcm-tap\.worklet\.js/i.test(url)),
+        `Cache Storage missing pcm-tap.worklet.js (entries=${cachedUrls.length})`,
+      );
+
+      await page.cdp("Network.enable");
+      await page.cdp("Network.emulateNetworkConditions", {
+        offline: true,
+        latency: 0,
+        downloadThroughput: 0,
+        uploadThroughput: 0,
+      });
+      try {
+        await page.waitForTimeout(100);
+        await page.reload({ timeout: LOAD_TIMEOUT_MS, waitUntil: "load" });
+        await page.waitForSelector("[data-testid=app-title]", {
+          timeout: 15_000,
+          state: "visible",
+        });
+        await page.waitForFunction(
+          () => typeof globalThis.__sonicdrop?.runOpticalLoopback === "function",
+          undefined,
+          { timeout: 15_000 },
+        );
+        const offlineResult = await page.evaluate(async () => {
+          const report = await globalThis.__sonicdrop.runOpticalLoopback();
+          return {
+            onLine: navigator.onLine,
+            controlled: Boolean(navigator.serviceWorker.controller),
+            title: document.querySelector("[data-testid=app-title]")?.textContent?.trim() ?? "",
+            report,
+          };
+        });
+        assert(offlineResult.title.length > 0, "app-title empty after offline reload");
+        assert(offlineResult.controlled, "service worker lost control after offline reload");
+        assert(
+          offlineResult.report?.pass === true &&
+            offlineResult.report.packetsSent > 0 &&
+            offlineResult.report.packetsDecoded === offlineResult.report.packetsSent,
+          `offline optical loopback failed: ${JSON.stringify(offlineResult.report)}`,
+        );
+        return `offline reload + optical loopback PASS (${offlineResult.report.packetsDecoded}/${offlineResult.report.packetsSent} frames, ${cachedUrls.length} cached assets, onLine=${offlineResult.onLine})`;
+      } finally {
+        await page.cdp("Network.emulateNetworkConditions", {
+          offline: false,
+          latency: 0,
+          downloadThroughput: -1,
+          uploadThroughput: -1,
+        });
+        await page.waitForTimeout(100);
+      }
+    });
+
+    // 11. Strict runtime error & HTTP >= 400 resource gate.
     await check("no-runtime-errors", async () => {
       const captured = await page.evaluate(() => {
         const errs = window.__e2eErrors ?? { consoleErrors: [], pageErrors: [] };

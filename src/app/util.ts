@@ -1,10 +1,11 @@
 import type { PayloadKind, TextSubkind } from "../core/protocol/types";
 
 export const MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
+export const MAX_IMAGE_SOURCE_BYTES = 25 * 1024 * 1024;
 export const WARN_MESSAGE_BYTES = 512 * 1024;
 export const ACOUSTIC_AUTO_BYTES = 120;
 export const ACOUSTIC_MAX_BYTES = 512;
-export const COMPRESS_THRESHOLD_BYTES = 400 * 1024;
+export const COMPRESS_THRESHOLD_BYTES = 80 * 1024;
 
 export function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
@@ -38,6 +39,13 @@ export function formatBytes(bytes: number): string {
   }
   const mb = bytes / (1024 * 1024);
   return `${mb >= 10 ? Math.round(mb) : mb.toFixed(2)} MB`;
+}
+
+/** Rough consumer-friendly optical transfer duration estimate in seconds. */
+export function estimateOpticalSeconds(bytes: number): number {
+  if (!Number.isFinite(bytes) || bytes <= 0) return 1;
+  const bps = bytes <= 1024 ? 2560 : bytes <= 32_768 ? 6500 : 10_000;
+  return Math.max(1, Math.round((bytes * 1.12) / bps));
 }
 
 /** Compact Chinese duration, e.g. 0.5 秒 / 1 分 08 秒 / 42 秒. */

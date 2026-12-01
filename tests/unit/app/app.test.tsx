@@ -182,4 +182,19 @@ describe("SonicDrop minimalist 2-tab shell", () => {
     expect(screen.getByTestId("sending-preview")).toHaveTextContent("optical-preview-text");
     expect(document.body.textContent ?? "").not.toMatch(BANNED_JARGON_RE);
   });
+
+  it("displays 离线可用 pill in header when browser goes offline", async () => {
+    render(<App />);
+    expect(screen.queryByTestId("offline-badge")).toBeNull();
+
+    act(() => {
+      window.dispatchEvent(new Event("offline"));
+    });
+    expect(await screen.findByTestId("offline-badge")).toHaveTextContent("离线可用");
+
+    act(() => {
+      window.dispatchEvent(new Event("online"));
+    });
+    await waitFor(() => expect(screen.queryByTestId("offline-badge")).toBeNull());
+  });
 });
