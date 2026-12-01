@@ -31,10 +31,10 @@ describe("unified send & paste flow", () => {
       expect(screen.getByTestId("send-textarea")).toHaveValue("https://sonicdrop.dev/hello"),
     );
     expect(clipboard.readText).toHaveBeenCalledTimes(1);
-    expect(screen.getByText("链接 URL")).toBeInTheDocument();
+    expect(screen.getByText("链接")).toBeInTheDocument();
   });
 
-  it("prepares and starts silent ultrasonic transmission for short text", async () => {
+  it("prepares and starts silent sound transmission for short text", async () => {
     const user = userEvent.setup();
     installClipboardMock();
     render(<App />);
@@ -52,13 +52,15 @@ describe("unified send & paste flow", () => {
     await waitFor(() => expect(screen.queryByTestId("btn-stop")).not.toBeInTheDocument());
   });
 
-  it("starts optical QR transmission when optical channel is chosen", async () => {
+  it("shows QR canvas only after clicking send in optical channel", async () => {
     const user = userEvent.setup();
     installClipboardMock();
     render(<App />);
 
     await user.click(screen.getByTestId("tab-send"));
     await user.click(screen.getByTestId("channel-optical"));
+    expect(screen.queryByTestId("qr-canvas")).toBeNull();
+
     await user.type(await screen.findByTestId("send-textarea"), "optical test payload");
     await user.click(screen.getByTestId("btn-send"));
 

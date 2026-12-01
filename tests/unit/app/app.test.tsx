@@ -8,7 +8,10 @@ vi.mock("../../../src/app/engine", async () => (await import("./engine-mock")).e
 import App from "../../../src/app/App";
 import { resetAcousticReceiveForTests } from "../../../src/app/receive-service";
 import { useAppStore } from "../../../src/app/store";
-import { engineMock, installClipboardMock, resetEngineMock } from "./engine-mock";
+import { installClipboardMock, resetEngineMock } from "./engine-mock";
+
+const BANNED_JARGON_RE =
+  /\b(kHz|dBc|Base45|RaptorQ|ZXing|WASM|AES-256-GCM|SHA-256|dBFS|SNR)\b|水滴|互调失真|发射电平|喷泉容错/i;
 
 beforeEach(async () => {
   await resetAcousticReceiveForTests();
@@ -17,32 +20,37 @@ beforeEach(async () => {
   useAppStore.setState(useAppStore.getInitialState(), true);
 });
 
-describe("SonicDrop 2.0 2-tab shell", () => {
-  it("renders title, switches between receive/send tabs and acoustic/optical modes", async () => {
+describe("SonicDrop minimalist 2-tab shell", () => {
+  it("renders consumer-friendly UI with zero jargon and no pre-send QR placeholder", async () => {
     const user = userEvent.setup();
     render(<App />);
 
-    expect(screen.getByTestId("app-title")).toHaveTextContent("声传 SonicDrop");
+    expect(screen.getByTestId("app-title")).toHaveTextContent("声传");
     expect(await screen.findByTestId("btn-listen")).toBeInTheDocument();
-    expect(screen.getByTestId("ultrasonic-spectrum")).toBeInTheDocument();
-    expect(screen.getByTestId("history-list")).toHaveTextContent("暂无传输记录");
+    expect(screen.getByTestId("history-list")).toHaveTextContent("暂无接收记录");
+    expect(document.body.textContent ?? "").not.toMatch(BANNED_JARGON_RE);
 
     // Switch Receive to Optical Scan mode
     await user.click(screen.getByTestId("receive-mode-optical"));
     expect(await screen.findByTestId("camera-video")).toBeInTheDocument();
     expect(screen.getByTestId("light-progress")).toBeInTheDocument();
+    expect(document.body.textContent ?? "").not.toMatch(BANNED_JARGON_RE);
 
-    // Switch to Send tab
+    // Switch to Send tab: no pre-send QR canvas even when optical is selected
     await user.click(screen.getByTestId("tab-send"));
     expect(await screen.findByTestId("send-textarea")).toBeInTheDocument();
-    expect(screen.getByTestId("channel-auto")).toHaveAttribute("aria-checked", "true");
     expect(screen.getByTestId("btn-send")).toBeInTheDocument();
+    expect(screen.queryByTestId("qr-canvas")).toBeNull();
 
-    // Switch Send channel to Optical and verify QR canvas + density select
     await user.click(screen.getByTestId("channel-optical"));
-    expect(await screen.findByTestId("qr-canvas")).toBeInTheDocument();
-    expect(screen.getByTestId("optical-density-select")).toBeInTheDocument();
-    expect(engineMock.renderQrPlaceholder).toHaveBeenCalled();
+    expect(screen.queryByTestId("qr-canvas")).toBeNull();
+    expect(document.body.textContent ?? "").not.toMatch(BANNED_JARGON_RE);
+
+    // Open Settings and verify zero jargon
+    await user.click(screen.getByTestId("settings-button"));
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(document.body.textContent ?? "").not.toMatch(BANNED_JARGON_RE);
+    await user.click(screen.getByRole("button", { name: "关闭设置" }));
 
     // Switch back to Receive tab
     await user.click(screen.getByTestId("tab-receive"));
@@ -59,7 +67,6 @@ describe("SonicDrop 2.0 2-tab shell", () => {
     await user.click(screen.getByTestId("tab-send"));
     await user.click(screen.getByTestId("channel-optical"));
     await user.click(screen.getByTestId("channel-acoustic"));
-    await user.click(screen.getByTestId("channel-auto"));
 
     await waitFor(() => expect(useAppStore.getState().tab).toBe("send"));
     expect(consoleError).not.toHaveBeenCalled();

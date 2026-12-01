@@ -74,7 +74,7 @@ fi
 
 echo "DEV-E2E: starting Vite dev:https server at $BASE_URL"
 : > "$SERVER_LOG"
-HTTPS=1 bun x vite --host "$HOST" --port "$PORT" --strictPort >>"$SERVER_LOG" 2>&1 &
+HTTPS=1 bun x vite --host "$HOST" --port "$PORT" --strictPort --bypass-lock >>"$SERVER_LOG" 2>&1 &
 SERVER_PID=$!
 OWNS_SERVER=1
 

@@ -2,7 +2,8 @@ import type { PayloadKind, TextSubkind } from "../core/protocol/types";
 
 export const MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
 export const WARN_MESSAGE_BYTES = 512 * 1024;
-export const ACOUSTIC_MAX_BYTES = 4 * 1024;
+export const ACOUSTIC_AUTO_BYTES = 120;
+export const ACOUSTIC_MAX_BYTES = 512;
 export const COMPRESS_THRESHOLD_BYTES = 400 * 1024;
 
 export function clamp(value: number, min: number, max: number): number {
@@ -52,14 +53,6 @@ export function formatDuration(seconds: number): string {
   return `${hours} 小时 ${String(minutes % 60).padStart(2, "0")} 分`;
 }
 
-export function formatClock(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
-  const total = Math.floor(seconds);
-  const m = Math.floor(total / 60);
-  const s = total % 60;
-  return `${m}:${String(s).padStart(2, "0")}`;
-}
-
 export function formatRelativeTime(timestamp: number, now = Date.now()): string {
   const delta = Math.max(0, now - timestamp);
   if (delta < 60_000) return "刚刚";
@@ -92,28 +85,28 @@ export function extensionForMime(mime: string): string {
 export function kindLabel(kind: PayloadKind): string {
   switch (kind) {
     case "text":
-      return "文本";
+      return "文字";
     case "image":
       return "图片";
     case "file":
       return "文件";
     case "bundle":
-      return "多文件打包";
+      return "多文件";
   }
 }
 
 export function subkindLabel(subkind: TextSubkind): string {
   switch (subkind) {
     case "url":
-      return "链接 URL";
+      return "链接";
     case "otp":
       return "验证码";
     case "json":
-      return "JSON";
+      return "文字";
     case "code":
-      return "代码片段";
+      return "代码";
     case "text":
-      return "纯文本";
+      return "文字";
   }
 }
 
@@ -161,29 +154,49 @@ export function randomId(prefix = "id"): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 9)}`;
 }
 
+/** Detect third-party browsers on iOS (Chrome/Firefox/Edge on WKWebView). */
+export function isIosThirdPartyBrowser(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const ua = navigator.userAgent || "";
+  return /iPhone|iPad|iPod/i.test(ua) && /CriOS|FxiOS|EdgiOS/i.test(ua);
+}
+
+const IOS_THIRD_PARTY_TIP =
+  "iPhone 上的 Chrome/第三方浏览器在局域网测试链接下可能无法开启麦克风（或相机），请改用 Safari 打开，或通过正式 HTTPS 网址访问。";
+
 export function formatMicError(error: unknown): string {
   const name =
     typeof error === "object" && error !== null && "name" in error
       ? String((error as { name?: unknown }).name)
       : "";
+  if (
+    isIosThirdPartyBrowser() &&
+    (name === "NotAllowedError" ||
+      name === "SecurityError" ||
+      name === "NotFoundError" ||
+      name === "NotReadableError" ||
+      name === "")
+  ) {
+    return IOS_THIRD_PARTY_TIP;
+  }
   switch (name) {
     case "NotAllowedError":
     case "SecurityError":
-      return "麦克风权限被拒绝。请在浏览器设置中允许本页使用麦克风后重试。";
+      return "未获得麦克风权限，请在浏览器设置中允许使用麦克风后重试。";
     case "NotFoundError":
     case "DevicesNotFoundError":
-      return "未找到麦克风设备。请连接麦克风或改用光码传输。";
+      return "未找到麦克风，请改用扫码接收。";
     case "NotReadableError":
     case "TrackStartError":
-      return "麦克风正被其他应用占用，请关闭占用麦克风的应用后重试。";
+      return "麦克风正被其他应用占用，请关闭后重试。";
     case "OverconstrainedError":
-      return "麦克风不支持所需音频采样率，请更换设备或改用光码传输。";
+      return "当前设备麦克风暂不支持，请改用扫码接收。";
     default: {
       const message =
         typeof error === "object" && error !== null && "message" in error
           ? String((error as { message?: unknown }).message)
           : "";
-      return message || "无法启动麦克风，请检查权限与设备后重试。";
+      return message || "无法开启麦克风，请检查权限后重试。";
     }
   }
 }
@@ -193,24 +206,34 @@ export function formatCameraError(error: unknown): string {
     typeof error === "object" && error !== null && "name" in error
       ? String((error as { name?: unknown }).name)
       : "";
+  if (
+    isIosThirdPartyBrowser() &&
+    (name === "NotAllowedError" ||
+      name === "SecurityError" ||
+      name === "NotFoundError" ||
+      name === "NotReadableError" ||
+      name === "")
+  ) {
+    return IOS_THIRD_PARTY_TIP;
+  }
   switch (name) {
     case "NotAllowedError":
     case "SecurityError":
-      return "相机权限被拒绝。请在浏览器设置中允许摄像头，且确保页面通过 HTTPS 或 localhost 打开。";
+      return "未获得相机权限，请在浏览器设置中允许访问摄像头后重试。";
     case "NotFoundError":
     case "DevicesNotFoundError":
-      return "未找到摄像头。请连接摄像头或改用无声声波传输。";
+      return "未找到摄像头，请改用声音接收。";
     case "NotReadableError":
     case "TrackStartError":
       return "摄像头正被其他应用占用，请关闭后重试。";
     case "OverconstrainedError":
-      return "摄像头不支持所需参数，请尝试切换镜头或更换设备。";
+      return "摄像头暂不支持，请尝试切换镜头或更换设备。";
     default: {
       const message =
         typeof error === "object" && error !== null && "message" in error
           ? String((error as { message?: unknown }).message)
           : "";
-      return message || "无法启动相机，请检查权限与设备后重试。";
+      return message || "无法开启相机，请检查权限后重试。";
     }
   }
 }
@@ -238,7 +261,7 @@ export function isStandalone(): boolean {
 }
 
 /**
- * Parse PWA `share_target` query parameters (`?title=&text=&url=`) on startup
+ * Parse share-target query parameters (`?title=&text=&url=`) on startup
  * and strip them cleanly from the address bar via `history.replaceState`.
  */
 export function consumeShareTargetQuery(): string | null {

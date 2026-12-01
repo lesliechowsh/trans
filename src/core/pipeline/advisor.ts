@@ -7,13 +7,13 @@ import type {
 } from "../protocol/types";
 
 /** Sweet spot where hands-free silent ultrasound is recommended by default. */
-export const ACOUSTIC_SWEET_SPOT_BYTES = 150;
+export const ACOUSTIC_SWEET_SPOT_BYTES = 120;
 
 /** Above this threshold optical QR is strongly preferred, though ultrasound remains allowed. */
-export const ACOUSTIC_SOFT_CAP_BYTES = 1024;
+export const ACOUSTIC_SOFT_CAP_BYTES = 256;
 
-/** Hard maximum compressed payload size allowed over silent ultrasound (4 KiB). */
-export const ACOUSTIC_HARD_CAP_BYTES = 4096;
+/** Hard maximum compressed payload size allowed over silent ultrasound (512 B). */
+export const ACOUSTIC_HARD_CAP_BYTES = 512;
 
 /**
  * Effective net byte rates (bytes/sec) measured for the 4 silent ggwave profiles
@@ -28,11 +28,11 @@ export const ACOUSTIC_THROUGHPUT_BPS: Readonly<Record<AcousticProfileId, number>
 
 /**
  * Effective net byte rates (bytes/sec) for the 3 optical QR density presets
- * (`robust`: 320 B @ 8 fps, `balanced`: 640 B @ 10 fps, `turbo`: 1096 B @ 12 fps).
+ * (`robust`: 320 B @ 8 fps, `balanced`: 400 B @ 10 fps, `turbo`: 1096 B @ 12 fps).
  */
 export const OPTICAL_THROUGHPUT_BPS: Readonly<Record<OpticalDensityId, number>> = {
   robust: 2_560,
-  balanced: 6_400,
+  balanced: 4_000,
   turbo: 13_152,
 };
 

@@ -6,8 +6,9 @@
  *
  * It verifies the REAL compiled production build:
  *   1. app loads, title/app-title, window.__sonicdrop API
- *   2. acoustic loopback button → acoustic-loopback-result PASS + leakageDbc <= -70
- *   3. optical loopback button → optical-loopback-result PASS
+ *   2. zero-jargon consumer UI gate & no pre-send placeholder QR (`qr-canvas === null`)
+ *   3. Settings (`advanced-diagnostics`) → acoustic loopback PASS + `leakageDbc <= -70`
+ *      and optical loopback PASS
  *   4. Ultrasonic send flow (`channel-acoustic` → `btn-send` → `send-progress`/`btn-stop` → stop)
  *   5. Optical static QR + high-entropy multi-frame Fountain QR (>= 1500 B) → stop
  *   6. Receive tab mode switcher (`receive-mode-acoustic` / `receive-mode-optical`)
@@ -31,6 +32,8 @@ const LOOPBACK_TIMEOUT_MS = 120_000;
 const LOAD_TIMEOUT_MS = 30_000;
 const SEND_PROGRESS_TIMEOUT_MS = 25_000;
 const MAX_AUDIBLE_LEAKAGE_DBC = -70;
+const BANNED_JARGON_RE =
+  /\b(kHz|dBc|Base45|RaptorQ|ZXing|WASM|AES-256-GCM|SHA-256|dBFS|SNR)\b|水滴|互调失真|发射电平|喷泉容错/i;
 
 const ERROR_CAPTURE_INIT_SCRIPT = `
 (() => {
@@ -139,6 +142,15 @@ async function readTestId(page, testId) {
   );
 }
 
+async function assertNoTechJargon(page, contextLabel) {
+  const visibleText = await page.evaluate(() => document.body.innerText ?? "");
+  const match = visibleText.match(BANNED_JARGON_RE);
+  assert(
+    !match,
+    `banned technical jargon "${match?.[0]}" found in visible UI (${contextLabel})`,
+  );
+}
+
 async function waitForLoopbackResult(page, testId, timeout, opts = {}) {
   try {
     await page.waitForFunction(
@@ -221,20 +233,35 @@ async function stopActiveSend(page) {
   );
 }
 
-async function ensureSettingsOpen(page, targetButtonTestId) {
+async function ensureDiagnosticsOpen(page, targetButtonTestId) {
   const alreadyVisible = await page.evaluate((id) => {
     const button = document.querySelector(`[data-testid="${id}"]`);
     return Boolean(button && button.getClientRects().length > 0);
   }, targetButtonTestId);
-  if (alreadyVisible) return false;
+  if (alreadyVisible) return;
 
-  await scrollToTestId(page, "settings-button");
-  await page.click("[data-testid=settings-button]", { label: "open settings" });
+  const hasDialog = await page.evaluate(() => Boolean(document.querySelector('[role="dialog"]')));
+  if (!hasDialog) {
+    await scrollToTestId(page, "settings-button");
+    await page.click("[data-testid=settings-button]", { label: "open settings" });
+    await page.waitForSelector("[data-testid=advanced-diagnostics]", {
+      timeout: 10_000,
+      state: "visible",
+    });
+  }
+
+  await page.evaluate(() => {
+    const details = document.querySelector("[data-testid=advanced-diagnostics]");
+    if (details && !details.hasAttribute("open")) {
+      const summary = details.querySelector("summary");
+      if (summary) summary.click();
+      else details.setAttribute("open", "");
+    }
+  });
   await page.waitForSelector(`[data-testid=${targetButtonTestId}]`, {
     timeout: 10_000,
     state: "visible",
   });
-  return true;
 }
 
 async function closeSettingsIfOpen(page) {
@@ -300,9 +327,31 @@ async function run() {
       return "window.__sonicdrop.{runAcousticLoopback,runOpticalLoopback,getState} available";
     });
 
-    // 2. Ultrasonic loopback (pack → ggwave MT/DT → <= -70 dBc check → RX → unpack + SHA-256).
+    // 2. Hard consumer-UI gates: zero technical jargon & zero pre-send placeholder QR.
+    await check("no-tech-jargon-and-no-presend-qr", async () => {
+      await assertNoTechJargon(page, "receive-tab");
+      await scrollToTestId(page, "tab-send");
+      await page.click("[data-testid=tab-send]", { label: "open send tab" });
+      await page.waitForSelector("[data-testid=send-textarea]", {
+        timeout: 10_000,
+        state: "visible",
+      });
+      await assertNoTechJargon(page, "send-tab-default");
+
+      await scrollToTestId(page, "channel-optical");
+      await page.click("[data-testid=channel-optical]", { label: "select optical channel" });
+      await page.waitForTimeout(150);
+      const preSendQr = await page.evaluate(() =>
+        Boolean(document.querySelector("[data-testid=qr-canvas]")),
+      );
+      assert(!preSendQr, "placeholder qr-canvas rendered on Send tab before clicking btn-send");
+      await assertNoTechJargon(page, "send-tab-optical");
+      return "0 banned technical terms; qr-canvas absent before sending";
+    });
+
+    // 3. Ultrasonic loopback (pack → ggwave → <= -70 dBc check → RX → unpack + SHA-256).
     await check("acoustic-loopback", async () => {
-      await ensureSettingsOpen(page, "btn-acoustic-loopback");
+      await ensureDiagnosticsOpen(page, "btn-acoustic-loopback");
       await scrollToTestId(page, "btn-acoustic-loopback");
       await page.click("[data-testid=btn-acoustic-loopback]", { label: "run acoustic loopback" });
       return waitForLoopbackResult(page, "acoustic-loopback-result", LOOPBACK_TIMEOUT_MS, {
@@ -310,10 +359,10 @@ async function run() {
       });
     });
 
-    // 3. Optical loopback (pack → RaptorQ → SD2 Base45 → uqr → RGBA → zxing-wasm → unpack + SHA-256).
+    // 4. Optical loopback (pack → RaptorQ → SD2 Base45 → uqr → RGBA → zxing-wasm → unpack + SHA-256).
     await check("optical-loopback", async () => {
       try {
-        await ensureSettingsOpen(page, "btn-optical-loopback");
+        await ensureDiagnosticsOpen(page, "btn-optical-loopback");
         await scrollToTestId(page, "btn-optical-loopback");
         await page.click("[data-testid=btn-optical-loopback]", { label: "run optical loopback" });
         return await waitForLoopbackResult(page, "optical-loopback-result", LOOPBACK_TIMEOUT_MS);
@@ -322,7 +371,7 @@ async function run() {
       }
     });
 
-    // 4. Ultrasonic send flow (no audible preflight; acoustic worker + stop cleanly).
+    // 5. Ultrasonic send flow (no audible preflight; acoustic worker + stop cleanly).
     await check("ultrasonic-send-progress", async () => {
       await page.waitForSelector("[data-testid=tab-send]", { timeout: 10_000, state: "visible" });
       await scrollToTestId(page, "tab-send");
@@ -350,11 +399,12 @@ async function run() {
         { timeout: SEND_PROGRESS_TIMEOUT_MS },
       );
 
+      await assertNoTechJargon(page, "send-tab-acoustic-active");
       await stopActiveSend(page);
       return "ultrasonic send started (no audible preflight) and stopped cleanly";
     });
 
-    // 5. Optical static QR + high-entropy multi-frame Fountain QR (>= 1500 B incompressible).
+    // 6. Optical static QR + high-entropy multi-frame Fountain QR (>= 1500 B incompressible).
     await check("optical-static-and-fountain-qr", async () => {
       await page.fill("[data-testid=send-textarea]", "https://sonicdrop.local/prod-static");
       await scrollToTestId(page, "channel-optical");
@@ -370,12 +420,14 @@ async function run() {
           return (
             Boolean(stop && !stop.disabled && stop.getClientRects().length > 0) &&
             Boolean(qr && qr.getClientRects().length > 0) &&
-            progress.includes("单帧静态码")
+            progress.trim().length > 0 &&
+            !/\d+\/\d+/.test(progress)
           );
         },
         undefined,
         { timeout: SEND_PROGRESS_TIMEOUT_MS },
       );
+      await assertNoTechJargon(page, "send-tab-optical-static");
       await stopActiveSend(page);
 
       // High-entropy incompressible payload (> 1500 B) forces multi-frame RaptorQ Fountain QR.
@@ -387,16 +439,17 @@ async function run() {
           const stop = document.querySelector("[data-testid=btn-stop]");
           const qr = document.querySelector("[data-testid=qr-canvas]");
           const progress = document.querySelector("[data-testid=send-progress]")?.textContent ?? "";
-          const match = progress.match(/帧\s+\d+\/(\d+)/);
+          const match = progress.match(/(\d+)\s*\/\s*(\d+)/);
           return (
             Boolean(stop && !stop.disabled && stop.getClientRects().length > 0) &&
             Boolean(qr && qr.getClientRects().length > 0) &&
-            Boolean(match && Number(match[1]) > 1)
+            Boolean(match && Number(match[2]) > 1)
           );
         },
         undefined,
         { timeout: SEND_PROGRESS_TIMEOUT_MS },
       );
+      await assertNoTechJargon(page, "send-tab-optical-fountain");
       const fountainProgress = await page.evaluate(
         () => document.querySelector("[data-testid=send-progress]")?.textContent?.trim() ?? "",
       );
@@ -404,7 +457,7 @@ async function run() {
       return `static QR + multi-frame fountain QR verified (${fountainProgress})`;
     });
 
-    // 6. Receive tab mode switcher (acoustic spectrum & optical viewfinder tabs present).
+    // 7. Receive tab mode switcher (acoustic & optical receive tabs present, zero jargon).
     await check("receive-modes", async () => {
       await page.waitForSelector("[data-testid=tab-receive]", { timeout: 10_000, state: "visible" });
       await scrollToTestId(page, "tab-receive");
@@ -418,13 +471,15 @@ async function run() {
         state: "visible",
       });
       await page.click("[data-testid=receive-mode-optical]", { label: "switch to optical receive" });
+      await assertNoTechJargon(page, "receive-tab-optical");
       await page.click("[data-testid=receive-mode-acoustic]", {
         label: "switch back to acoustic receive",
       });
+      await assertNoTechJargon(page, "receive-tab-acoustic");
       return "receive-mode-acoustic and receive-mode-optical verified";
     });
 
-    // 7. Mobile viewport (390×844) zero horizontal overflow on Receive & Send tabs.
+    // 8. Mobile viewport (390×844) zero horizontal overflow on Receive & Send tabs.
     await check("mobile-viewport-layout", async () => {
       await page.cdp("Emulation.setDeviceMetricsOverride", {
         width: 390,
@@ -460,7 +515,7 @@ async function run() {
       }
     });
 
-    // 8. Clipboard paste — best effort. Permission denial must not fail the suite.
+    // 9. Clipboard paste — best effort. Permission denial must not fail the suite.
     await check("clipboard-paste", async () => {
       await page.click("[data-testid=tab-send]", { label: "return to send tab" });
       const permissions = ["clipboardReadWrite", "clipboardSanitizedWrite"];
@@ -492,7 +547,7 @@ async function run() {
       return "clipboard text pasted into composer";
     });
 
-    // 9. Strict runtime error & HTTP >= 400 resource gate.
+    // 10. Strict runtime error & HTTP >= 400 resource gate.
     await check("no-runtime-errors", async () => {
       const captured = await page.evaluate(() => {
         const errs = window.__e2eErrors ?? { consoleErrors: [], pageErrors: [] };

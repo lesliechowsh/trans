@@ -17,35 +17,33 @@ beforeEach(async () => {
   useAppStore.setState(useAppStore.getInitialState(), true);
 });
 
-describe("optical mode in 2-tab UI", () => {
-  it("renders the QR canvas, density selector, and starts optical send", async () => {
+describe("optical mode in minimalist 2-tab UI", () => {
+  it("hides QR canvas until send is triggered, then displays active QR & progress", async () => {
     const user = userEvent.setup();
     render(<App />);
 
     await user.click(screen.getByTestId("tab-send"));
     await user.click(screen.getByTestId("channel-optical"));
 
-    expect(await screen.findByTestId("qr-canvas")).toBeInTheDocument();
-    expect(screen.getByTestId("optical-density-select")).toHaveValue("balanced");
-    expect(engineMock.renderQrPlaceholder).toHaveBeenCalled();
-
-    await user.selectOptions(screen.getByTestId("optical-density-select"), "turbo");
-    expect(screen.getByTestId("optical-density-select")).toHaveValue("turbo");
+    expect(screen.queryByTestId("qr-canvas")).toBeNull();
 
     await user.type(screen.getByTestId("send-textarea"), "optical transfer message");
     await user.click(screen.getByTestId("btn-send"));
 
     await waitFor(() => expect(engineMock.preparePayload).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(engineMock.startOpticalSend).toHaveBeenCalledTimes(1));
+    expect(await screen.findByTestId("qr-canvas")).toBeInTheDocument();
     expect(await screen.findByTestId("btn-stop")).toBeInTheDocument();
     expect(screen.getByTestId("send-progress")).toBeInTheDocument();
   });
 
-  it("runs optical loopback self-test from settings diagnostics", async () => {
+  it("runs optical loopback self-test from collapsed diagnostics in settings", async () => {
     const user = userEvent.setup();
     render(<App />);
 
     await user.click(screen.getByTestId("settings-button"));
+    const diagnostics = screen.getByTestId("advanced-diagnostics");
+    await user.click(diagnostics.querySelector("summary")!);
     await user.click(screen.getByTestId("btn-optical-loopback"));
 
     await waitFor(() =>

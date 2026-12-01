@@ -1,14 +1,11 @@
 import { create } from "zustand";
 import { capHistory, clearHistoryDb, loadHistory, saveHistory } from "./history";
 import type {
-  AcousticProfileId,
   AppSettings,
   AppTab,
   ChannelChoice,
-  HardwareDiagnosis,
   HistoryItem,
   LoopbackReport,
-  OpticalDensityId,
   ReceivedItem,
   ReceiveHealth,
   ReceiveMode,
@@ -16,34 +13,19 @@ import type {
   Toast,
   ToastTone,
   TransportKind,
-  UltrasonicSpectrumSnapshot,
 } from "./types";
 import { clamp, randomId } from "./util";
 
-const SETTINGS_KEY = "sonicdrop:settings:v2";
+const SETTINGS_KEY = "sonicdrop:settings:v3";
 const INSTALL_KEY = "sonicdrop:install-dismissed:v1";
 
-const VALID_ACOUSTIC_PROFILES = new Set<AcousticProfileId>([
-  "ultra-silent",
-  "high-silent",
-  "fast-silent",
-  "robust-silent",
-]);
-
-const VALID_OPTICAL_DENSITIES = new Set<OpticalDensityId>(["robust", "balanced", "turbo"]);
-
 /**
- * `autoCopy` is strictly off by default: sound and light are nearby broadcast
- * channels, so writing incoming text to the clipboard requires explicit opt-in.
+ * `autoCopy` is off by default: sound and QR are nearby broadcast channels,
+ * so writing incoming text to the clipboard requires explicit user opt-in.
  */
 const DEFAULT_SETTINGS: AppSettings = {
   autoCopy: false,
   autoCompress: true,
-  acousticProfile: "ultra-silent",
-  acousticVolume: 18,
-  acousticLoop: false,
-  opticalDensity: "balanced",
-  preferNativeBarcode: true,
 };
 
 function readJson<T>(key: string): T | null {
@@ -72,24 +54,6 @@ function readInitialSettings(): AppSettings {
     autoCopy: typeof stored.autoCopy === "boolean" ? stored.autoCopy : DEFAULT_SETTINGS.autoCopy,
     autoCompress:
       typeof stored.autoCompress === "boolean" ? stored.autoCompress : DEFAULT_SETTINGS.autoCompress,
-    acousticProfile:
-      stored.acousticProfile && VALID_ACOUSTIC_PROFILES.has(stored.acousticProfile)
-        ? stored.acousticProfile
-        : DEFAULT_SETTINGS.acousticProfile,
-    acousticVolume:
-      typeof stored.acousticVolume === "number" && Number.isFinite(stored.acousticVolume)
-        ? clamp(Math.round(stored.acousticVolume), 5, 25)
-        : DEFAULT_SETTINGS.acousticVolume,
-    acousticLoop:
-      typeof stored.acousticLoop === "boolean" ? stored.acousticLoop : DEFAULT_SETTINGS.acousticLoop,
-    opticalDensity:
-      stored.opticalDensity && VALID_OPTICAL_DENSITIES.has(stored.opticalDensity)
-        ? stored.opticalDensity
-        : DEFAULT_SETTINGS.opticalDensity,
-    preferNativeBarcode:
-      typeof stored.preferNativeBarcode === "boolean"
-        ? stored.preferNativeBarcode
-        : DEFAULT_SETTINGS.preferNativeBarcode,
   };
 }
 
@@ -119,10 +83,8 @@ export interface AppState {
   listening: boolean;
   receiveStarting: boolean;
   receiveError: string | null;
+  micHint: string | null;
   level: number;
-  spectrum: UltrasonicSpectrumSnapshot | null;
-  hwDiagnosis: HardwareDiagnosis | null;
-  hwCheckRunning: boolean;
   receiveStats: ReceiveStats;
   receiveHealth: ReceiveHealth;
   lastAudioAt: number;
@@ -153,10 +115,8 @@ export interface AppState {
   setListening(listening: boolean): void;
   setReceiveStarting(starting: boolean): void;
   setReceiveError(error: string | null): void;
+  setMicHint(hint: string | null): void;
   setLevel(level: number): void;
-  setSpectrum(snapshot: UltrasonicSpectrumSnapshot | null): void;
-  setHwDiagnosis(diagnosis: HardwareDiagnosis | null): void;
-  setHwCheckRunning(running: boolean): void;
   setReceiveStats(stats: ReceiveStats): void;
   setReceiveHealth(health: ReceiveHealth): void;
   noteReceiveAudio(level: number, now?: number): void;
@@ -192,10 +152,8 @@ export const useAppStore = create<AppState>()((set, get) => ({
   listening: false,
   receiveStarting: false,
   receiveError: null,
+  micHint: null,
   level: 0,
-  spectrum: null,
-  hwDiagnosis: null,
-  hwCheckRunning: false,
   receiveStats: { framesSeen: 0, framesDecoded: 0, framesFailed: 0 },
   receiveHealth: {
     state: "off",
@@ -221,11 +179,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
 
   updateSetting: (key, value) => {
-    const nextValue =
-      key === "acousticVolume" && typeof value === "number"
-        ? (clamp(Math.round(value), 5, 25) as AppSettings[typeof key])
-        : value;
-    const settings = { ...get().settings, [key]: nextValue };
+    const settings = { ...get().settings, [key]: value };
     set({ settings });
     writeJson(SETTINGS_KEY, settings);
   },
@@ -264,10 +218,8 @@ export const useAppStore = create<AppState>()((set, get) => ({
   setListening: (listening) => set({ listening }),
   setReceiveStarting: (receiveStarting) => set({ receiveStarting }),
   setReceiveError: (receiveError) => set({ receiveError }),
+  setMicHint: (micHint) => set({ micHint }),
   setLevel: (level) => set({ level: clamp(level, 0, 1) }),
-  setSpectrum: (spectrum) => set({ spectrum }),
-  setHwDiagnosis: (hwDiagnosis) => set({ hwDiagnosis }),
-  setHwCheckRunning: (hwCheckRunning) => set({ hwCheckRunning }),
   setReceiveStats: (receiveStats) => set({ receiveStats }),
   setReceiveHealth: (receiveHealth) => set({ receiveHealth }),
 
@@ -288,7 +240,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
 
   resetReceiveTelemetry: () =>
     set({
-      spectrum: null,
+      micHint: null,
       receiveHealth: {
         state: "off",
         lastAudioAgeMs: null,

@@ -85,6 +85,28 @@ export const MUTANTS = [
     description:
       "decodeAcousticFrame accepts corrupted ultrasonic frames whose CRC32 does not match",
   },
+  {
+    id: "acoustic-rx-fan-hpf-bypassed",
+    file: "src/core/acoustic/conditioning.ts",
+    find: "      out[i] = y0;",
+    replace: "      out[i] = x0; // mutant: RX 17.5 kHz fan-noise Butterworth HPF bypassed",
+    tests: ["tests/unit/acoustic/conditioning.test.ts"],
+    description:
+      "UltrasonicRxFilter passes unfiltered audio instead of high-passing out ambient fan/speech noise",
+  },
+  {
+    id: "acoustic-chunk-xor-peeling-disabled",
+    file: "src/core/acoustic/framing.ts",
+    find:
+      "    let recoveredAny = true;\n" +
+      "    while (recoveredAny && state.receivedCount < state.total) {",
+    replace:
+      "    let recoveredAny = false;\n" +
+      "    while (recoveredAny && state.receivedCount < state.total) { // mutant: XOR parity peeling disabled",
+    tests: ["tests/unit/acoustic/framing.test.ts"],
+    description:
+      "AcousticChunkAssembler skips iterative XOR parity recovery, leaving dropped chunks unrecovered",
+  },
 
   /* ------------------------------------------------------------------ *
    * Optical Base45, SD2 framing & density invariants (4)

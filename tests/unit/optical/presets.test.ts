@@ -19,12 +19,15 @@ describe("optical density presets", () => {
       expect(preset.mtu % 8).toBe(0);
       expect(preset.ecc).toBe("L");
       expect(preset.border).toBe(4);
-      expect(preset.targetFps).toBeGreaterThanOrEqual(10);
+      expect(preset.targetFps).toBeGreaterThanOrEqual(8);
       expect(preset.singleFrameMaxBytes).toBeGreaterThanOrEqual(preset.mtu);
     }
 
     expect(OPTICAL_DENSITIES.robust.mtu).toBe(320);
-    expect(OPTICAL_DENSITIES.balanced.mtu).toBe(640);
+    expect(OPTICAL_DENSITIES.robust.targetFps).toBe(8);
+    expect(OPTICAL_DENSITIES.balanced.mtu).toBe(400);
+    expect(OPTICAL_DENSITIES.balanced.targetFps).toBe(10);
+    expect(OPTICAL_DENSITIES.balanced.singleFrameMaxBytes).toBe(420);
     expect(OPTICAL_DENSITIES.turbo.mtu).toBe(1096);
   });
 
@@ -47,7 +50,7 @@ describe("optical density presets", () => {
 
     // Single-frame fast-path
     expect(estimateOpticalEtaSec(200, "robust")).toBe(0.5);
-    expect(estimateOpticalEtaSec(680)).toBe(0.5);
+    expect(estimateOpticalEtaSec(420)).toBe(0.5);
     expect(estimateOpticalEtaSec(1_140, "turbo")).toBe(0.5);
 
     // Multi-frame scaling: higher throughput presets finish large payloads faster

@@ -3,10 +3,13 @@ import { resolve } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { prepareZXingModule, readBarcodes } from "zxing-wasm/reader";
 import {
+  AcousticChunkAssembler,
   SHORT_FRAME_BYTES,
   STD_FRAME_BYTES,
   UltrasonicReceiver,
   UltrasonicTransmitter,
+  encodeAcousticChunks,
+  encodeCompactTextFrame,
   encodeFountainAcousticFrame,
   encodeSingleAcousticFrame,
   measureAudibleLeakageDb,
@@ -30,6 +33,8 @@ import {
   WrongPassphraseError,
   inspectEnvelope,
   packPayload,
+  safeInflate,
+  smartCompress,
   unpackPayload,
 } from "../../../src/core/pipeline";
 import { utf8Decode, utf8Encode } from "../../../src/core/protocol";
@@ -99,6 +104,92 @@ describe("End-to-end ultrasonic transport (pipeline + framing + ggwave + RaptorQ
       rx.dispose();
     }
   });
+
+  it("transfers a 28 B URL via compact-text single 64 B frame (zero fragmentation, <= -70 dBc)", async () => {
+    const url = "https://sonicdrop.app/s/9x4k";
+    const rawBytes = utf8Encode(url);
+    expect(rawBytes.length).toBe(28);
+    const { data: payload, compression } = smartCompress(rawBytes, { mime: "text/plain" });
+    const compressed = compression === "deflate";
+
+    const frame = encodeCompactTextFrame(payload, compressed);
+    expect(frame.length).toBe(STD_FRAME_BYTES);
+
+    const tx = await UltrasonicTransmitter.create({
+      profile: "ultra-silent",
+      sampleRate: SAMPLE_RATE,
+    });
+    const pcm = tx.encodeRawFrame(frame);
+    const leakage = measureAudibleLeakageDb(pcm, SAMPLE_RATE, 17_500);
+    expect(leakage.leakageDbc).toBeLessThanOrEqual(-70);
+
+    const rx = await UltrasonicReceiver.create({
+      sampleRate: SAMPLE_RATE,
+      profiles: ["ultra-silent"],
+      frameSizes: [STD_FRAME_BYTES],
+    });
+    try {
+      const frames = [...rx.feed(pcm), ...rx.flush()];
+      expect(frames.length).toBe(1);
+      expect(frames[0]!.kind).toBe("compact-text");
+      if (frames[0]!.kind === "compact-text") {
+        const restored = frames[0]!.compressed
+          ? safeInflate(frames[0]!.payload)
+          : frames[0]!.payload;
+        expect(utf8Decode(restored)).toBe(url);
+      }
+    } finally {
+      rx.dispose();
+    }
+  });
+
+  it("transfers a 150 B text via zero-fragmentation 64 B chunks and recovers a dropped chunk via XOR parity", async () => {
+    const text =
+      "SonicDrop zero-stall ultrasonic transfer: self-contained 64 B chunks with pairwise XOR parity recover dropped frames without a 2-part fragmentation cliff!";
+    expect(utf8Encode(text).length).toBeGreaterThanOrEqual(150);
+
+    const packed = await packPayload({ kind: "text", text, createdAt: 150 });
+    const chunkFrames = encodeAcousticChunks(packed.bytes, 0x4242);
+    expect(chunkFrames.length).toBeGreaterThanOrEqual(4);
+    for (const f of chunkFrames) expect(f.length).toBe(STD_FRAME_BYTES);
+
+    // Drop the very first data chunk; XOR parity must recover it cleanly over real ggwave PCM.
+    const transmitted = chunkFrames.slice(1);
+    const tx = await UltrasonicTransmitter.create({
+      profile: "fast-silent",
+      sampleRate: SAMPLE_RATE,
+    });
+    const waveforms = transmitted.map((f) => tx.encodeRawFrame(f));
+    expect(measureAudibleLeakageDb(waveforms[0]!, SAMPLE_RATE, 17_500).leakageDbc).toBeLessThanOrEqual(
+      -70,
+    );
+
+    const streamPcm = concatPcm(waveforms, 4_800);
+    const rx = await UltrasonicReceiver.create({
+      sampleRate: SAMPLE_RATE,
+      profiles: ["fast-silent"],
+      frameSizes: [STD_FRAME_BYTES],
+    });
+    const assembler = new AcousticChunkAssembler();
+    let reconstructed: Uint8Array | null = null;
+    try {
+      for (const frame of [...rx.feed(streamPcm), ...rx.flush()]) {
+        if (frame.kind !== "chunk") continue;
+        const ev = assembler.ingest(frame.payload);
+        if (ev?.kind === "complete") {
+          reconstructed = ev.data;
+          break;
+        }
+      }
+    } finally {
+      rx.dispose();
+    }
+
+    expect(reconstructed).toEqual(packed.bytes);
+    const unpacked = await unpackPayload(reconstructed!);
+    expect(unpacked.text).toBe(text);
+    expect(unpacked.sha256).toBe(packed.sha256);
+  }, 60_000);
 
   it("transfers a packed v3 URL envelope (<= 110 B) in a 2×64 B ultrasonic frame pair", async () => {
     const url = "https://sd.io/ok";

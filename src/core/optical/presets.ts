@@ -28,7 +28,7 @@ export const OPTICAL_DENSITIES: Readonly<Record<OpticalDensityId, OpticalDensity
     id: "robust",
     label: "稳健",
     mtu: 320,
-    targetFps: 18,
+    targetFps: 8,
     ecc: "L",
     border: 4,
     singleFrameMaxBytes: 340,
@@ -36,11 +36,12 @@ export const OPTICAL_DENSITIES: Readonly<Record<OpticalDensityId, OpticalDensity
   balanced: {
     id: "balanced",
     label: "均衡",
-    mtu: 640,
-    targetFps: 15,
+    // 400 = 50 * 8 (QR v14 large crisp modules) @ 10 fps (100 ms/frame beats rolling shutter).
+    mtu: 400,
+    targetFps: 10,
     ecc: "L",
     border: 4,
-    singleFrameMaxBytes: 680,
+    singleFrameMaxBytes: 420,
   },
   turbo: {
     id: "turbo",

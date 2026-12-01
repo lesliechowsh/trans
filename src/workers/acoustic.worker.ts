@@ -90,19 +90,39 @@ async function getTransmitter(sampleRate: number): Promise<UltrasonicTransmitter
 function emitFrames(frames: readonly DecodedAcousticFrame[]): void {
   for (const frame of frames) {
     const copy = frame.payload.slice();
-    const outFrame: DecodedAcousticFrame =
-      frame.kind === "single"
-        ? {
-            kind: "single",
-            frameBytes: frame.frameBytes,
-            flags: frame.flags,
-            payload: copy,
-          }
-        : {
-            kind: "fountain",
-            frameBytes: frame.frameBytes,
-            payload: copy,
-          };
+    let outFrame: DecodedAcousticFrame;
+    switch (frame.kind) {
+      case "single":
+        outFrame = {
+          kind: "single",
+          frameBytes: frame.frameBytes,
+          flags: frame.flags,
+          payload: copy,
+        };
+        break;
+      case "fountain":
+        outFrame = {
+          kind: "fountain",
+          frameBytes: frame.frameBytes,
+          payload: copy,
+        };
+        break;
+      case "compact-text":
+        outFrame = {
+          kind: "compact-text",
+          frameBytes: frame.frameBytes,
+          compressed: frame.compressed,
+          payload: copy,
+        };
+        break;
+      case "chunk":
+        outFrame = {
+          kind: "chunk",
+          frameBytes: frame.frameBytes,
+          payload: copy,
+        };
+        break;
+    }
     post({ type: "rx-frame", frame: outFrame }, [copy.buffer]);
   }
 }

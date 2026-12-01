@@ -3,6 +3,7 @@ import type { AcousticProfileId } from "../protocol/types";
 import {
   DEFAULT_FADE_MS,
   DEFAULT_LINEAR_CEILING,
+  UltrasonicRxFilter,
   conditionUltrasonicTx,
 } from "./conditioning";
 import {
@@ -301,6 +302,8 @@ export interface UltrasonicReceiverOptions {
    */
   readonly frameSizes?: readonly number[];
   readonly onFrame?: (frame: DecodedAcousticFrame) => void;
+  /** Enable streaming 17.5 kHz Butterworth HPF + soft RMS AGC before decoding (default true). */
+  readonly rxFilter?: boolean;
   readonly ggwave?: GGWaveModule;
 }
 
@@ -359,12 +362,15 @@ export class UltrasonicReceiver {
   private lastRaw: Uint8Array | null = null;
   private lastDecodedAtSample = -Infinity;
   private readonly partReassembler = new AcousticPartReassembler();
+  private readonly rxFilter: UltrasonicRxFilter | null;
   private disposed = false;
 
   private constructor(mod: GGWaveModule, options: UltrasonicReceiverOptions) {
     this.mod = mod;
     this.sampleRate = assertSupportedSampleRate(options.sampleRate ?? GGWAVE_INTERNAL_SAMPLE_RATE);
     this.onFrame = options.onFrame;
+    this.rxFilter =
+      options.rxFilter === false ? null : new UltrasonicRxFilter({ sampleRate: this.sampleRate });
 
     const requestedProfiles =
       options.profiles && options.profiles.length > 0 ? options.profiles : ALL_ACOUSTIC_PROFILE_IDS;
@@ -424,7 +430,8 @@ export class UltrasonicReceiver {
     let offset = 0;
 
     while (combined.length - offset >= MIN_RX_CHUNK_SAMPLES) {
-      const chunk = combined.subarray(offset, offset + MIN_RX_CHUNK_SAMPLES);
+      const rawChunk = combined.subarray(offset, offset + MIN_RX_CHUNK_SAMPLES);
+      const chunk = this.rxFilter ? this.rxFilter.process(rawChunk) : rawChunk;
       this.decodeChunk(chunk, decoded);
       offset += MIN_RX_CHUNK_SAMPLES;
       this.processedSamples += MIN_RX_CHUNK_SAMPLES;
@@ -454,6 +461,7 @@ export class UltrasonicReceiver {
     this.slots.length = 0;
     this.pending = new Float32Array(0);
     this.partReassembler.reset();
+    this.rxFilter?.reset();
   }
 
   private decodeChunk(chunk: Float32Array, out: DecodedAcousticFrame[]): void {

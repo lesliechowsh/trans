@@ -7,9 +7,7 @@ import {
   Loader2,
   ScanLine,
   Square,
-  Sun,
   SwitchCamera,
-  ZoomIn,
 } from "lucide-react";
 import clsx from "clsx";
 import type {
@@ -18,10 +16,7 @@ import type {
   OpticalRxProgress,
   QuadPosition,
 } from "../types";
-import { formatBytes, formatDuration } from "../util";
 import { ProgressBar, StatusPill } from "./ui";
-
-const DROPLET_SLOTS = 24;
 
 function mapQuadToViewBox(
   position: QuadPosition,
@@ -58,12 +53,10 @@ export function OpticalViewfinder({
   activeDeviceId,
   capabilities,
   torchOn,
-  zoomValue,
   onStart,
   onStop,
   onSwitchCamera,
   onToggleTorch,
-  onZoomChange,
 }: {
   videoRef: React.RefObject<HTMLVideoElement | null>;
   scanning: boolean;
@@ -74,12 +67,10 @@ export function OpticalViewfinder({
   activeDeviceId: string | null;
   capabilities: OpticalCameraCapabilities | null;
   torchOn: boolean;
-  zoomValue: number;
   onStart: () => void;
   onStop: () => void;
   onSwitchCamera: (deviceId: string) => void;
   onToggleTorch: () => void;
-  onZoomChange: (zoom: number) => void;
 }) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [boxSize, setBoxSize] = useState({ width: 0, height: 0 });
@@ -107,8 +98,7 @@ export function OpticalViewfinder({
 
   const received = telemetry?.received ?? 0;
   const required = telemetry?.required ?? 0;
-  const filledSlots =
-    required > 0 ? Math.min(DROPLET_SLOTS, Math.round((received / required) * DROPLET_SLOTS)) : 0;
+  const pct = required > 0 ? Math.min(100, Math.round((received / required) * 100)) : 0;
 
   return (
     <div className="glass rounded-3xl p-4 md:p-5">
@@ -116,36 +106,22 @@ export function OpticalViewfinder({
         <div>
           <h3 className="flex items-center gap-2 text-sm font-semibold text-ink">
             <ScanLine className="h-4 w-4 text-beacon" aria-hidden="true" />
-            高速光码扫码接收
+            扫码接收
           </h3>
-          <p className="mt-0.5 text-xs text-muted">
-            将镜头对准发送端屏幕；自动支持静态单帧与喷泉动画码，乱序丢帧无感重组。
-          </p>
+          <p className="mt-0.5 text-xs text-muted">将摄像头对准发送端屏幕上的二维码</p>
         </div>
-        <div className="flex items-center gap-2">
-          {scanning ? (
-            <span className="chip text-[10px]">
-              <Sun className="h-3 w-3 text-sonic" aria-hidden="true" />
-              屏幕常亮
-            </span>
-          ) : null}
-          <StatusPill tone={scanning ? "live" : "idle"}>
-            {scanning
-              ? telemetry?.engine === "native"
-                ? "原生加速扫描"
-                : "ZXing WASM 扫描"
-              : "相机未启动"}
-          </StatusPill>
-        </div>
+        <StatusPill tone={scanning ? "live" : "idle"}>
+          {scanning ? "扫描中" : "未开启"}
+        </StatusPill>
       </div>
 
-      {/* Pro Viewfinder with Live AR Corner Quad */}
+      {/* Camera Viewfinder with Crisp Green Lock Quad */}
       <div className="mt-3 overflow-hidden rounded-2xl border border-white/10 bg-black/70">
         <div ref={stageRef} className="relative aspect-[4/3] w-full">
           <video
             ref={videoRef}
             data-testid="camera-video"
-            aria-label="光码相机预览"
+            aria-label="相机预览"
             playsInline
             muted
             autoPlay
@@ -155,20 +131,17 @@ export function OpticalViewfinder({
           {!scanning ? (
             <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#050e1a]/75 px-4 text-center">
               <CameraOff className="h-8 w-8 text-muted" aria-hidden="true" />
-              <p className="text-xs font-medium text-ink/90">相机尚未启动</p>
+              <p className="text-xs font-medium text-ink/90">相机尚未开启</p>
               <p className="max-w-xs text-[11px] leading-relaxed text-muted">
-                点击下方按钮授权摄像头；需通过 HTTPS 或 localhost 访问。
+                点击下方按钮开启摄像头，对准二维码即可自动接收。
               </p>
             </div>
           ) : (
             <>
-              {/* Subtle targeting frame */}
               <div
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-6 rounded-2xl border border-white/18"
+                className="pointer-events-none absolute inset-6 rounded-2xl border border-white/20"
               />
-
-              {/* Live AR corner-tracking quad */}
               {quadPoints && boxSize.width > 0 && boxSize.height > 0 ? (
                 <svg
                   aria-hidden="true"
@@ -177,33 +150,19 @@ export function OpticalViewfinder({
                 >
                   <polygon
                     points={quadPoints}
-                    fill="rgba(62, 233, 214, 0.14)"
-                    stroke="#3ee9d6"
+                    fill="rgba(74, 222, 155, 0.14)"
+                    stroke="#4ade9b"
                     strokeWidth="2.5"
                     strokeLinejoin="round"
                   />
                 </svg>
-              ) : null}
-
-              {/* HUD top metrics */}
-              {telemetry ? (
-                <div className="pointer-events-none absolute left-3 top-3 flex flex-wrap items-center gap-1.5">
-                  <span className="rounded-full bg-[#050e1a]/80 px-2.5 py-1 text-[10px] font-medium tabular text-sonic-soft backdrop-blur-md">
-                    {telemetry.fps} fps · {Math.round(telemetry.decodeMs)} ms
-                  </span>
-                  {telemetry.bytesPerSec > 0 ? (
-                    <span className="rounded-full bg-[#050e1a]/80 px-2.5 py-1 text-[10px] font-medium tabular text-beacon backdrop-blur-md">
-                      {formatBytes(telemetry.bytesPerSec)}/s
-                    </span>
-                  ) : null}
-                </div>
               ) : null}
             </>
           )}
         </div>
       </div>
 
-      {/* Camera Action + Pro Controls Bar */}
+      {/* Practical Controls Only: Start/Stop, Torch, Lens Switch */}
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <button
           type="button"
@@ -217,7 +176,7 @@ export function OpticalViewfinder({
           ) : (
             <Camera className="h-4 w-4" aria-hidden="true" />
           )}
-          {starting ? "正在启动相机…" : scanning ? "扫描中…" : "启动相机扫码"}
+          {starting ? "正在开启相机…" : scanning ? "正在扫描…" : "开启扫码"}
         </button>
 
         {scanning ? (
@@ -236,7 +195,7 @@ export function OpticalViewfinder({
           <button
             type="button"
             onClick={onToggleTorch}
-            aria-label={torchOn ? "关闭补光灯" : "开启补光灯"}
+            aria-label={torchOn ? "关闭手电筒" : "打开手电筒"}
             className={clsx(
               "btn-secondary h-11 px-3 text-xs",
               torchOn && "border-sonic/50 bg-sonic/15 text-sonic-soft",
@@ -247,97 +206,56 @@ export function OpticalViewfinder({
             ) : (
               <FlashlightOff className="h-4 w-4" aria-hidden="true" />
             )}
+            <span>手电筒</span>
           </button>
         ) : null}
       </div>
 
-      {/* Lens Switcher & Zoom Slider */}
-      {scanning && (cameras.length > 1 || capabilities?.zoom) ? (
-        <div className="mt-3 flex flex-wrap items-center gap-3 rounded-2xl border border-white/8 bg-[#050e1a]/55 px-3 py-2.5">
-          {cameras.length > 1 ? (
-            <label className="flex min-w-0 flex-1 items-center gap-2 text-xs text-muted">
-              <SwitchCamera className="h-3.5 w-3.5 shrink-0 text-sonic" aria-hidden="true" />
-              <select
-                aria-label="切换摄像头镜头"
-                value={activeDeviceId ?? ""}
-                onChange={(e) => onSwitchCamera(e.target.value)}
-                className="field h-8 min-w-0 flex-1 px-2 text-xs"
-              >
-                {cameras.map((cam) => (
-                  <option key={cam.deviceId} value={cam.deviceId}>
-                    {cam.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-          ) : null}
-
-          {capabilities?.zoom ? (
-            <label className="flex items-center gap-2 text-xs text-muted">
-              <ZoomIn className="h-3.5 w-3.5 shrink-0 text-beacon" aria-hidden="true" />
-              <input
-                type="range"
-                aria-label="相机变焦"
-                min={capabilities.zoom.min}
-                max={Math.min(capabilities.zoom.max, 4)}
-                step={capabilities.zoom.step}
-                value={zoomValue}
-                onChange={(e) => onZoomChange(Number(e.target.value))}
-                className="w-24 accent-sonic"
-              />
-              <span className="w-8 text-right text-[11px] tabular text-ink">
-                {zoomValue.toFixed(1)}×
-              </span>
-            </label>
-          ) : null}
+      {scanning && cameras.length > 1 ? (
+        <div className="mt-2.5 flex items-center gap-2 rounded-2xl border border-white/8 bg-[#050e1a]/55 px-3 py-2">
+          <SwitchCamera className="h-3.5 w-3.5 shrink-0 text-sonic" aria-hidden="true" />
+          <label className="flex min-w-0 flex-1 items-center gap-2 text-xs text-muted">
+            <span className="shrink-0">切换镜头</span>
+            <select
+              aria-label="切换镜头"
+              value={activeDeviceId ?? ""}
+              onChange={(e) => onSwitchCamera(e.target.value)}
+              className="field h-8 min-w-0 flex-1 px-2 text-xs"
+            >
+              {cameras.map((cam) => (
+                <option key={cam.deviceId} value={cam.deviceId}>
+                  {cam.label}
+                </option>
+              ))}
+            </select>
+          </label>
         </div>
       ) : null}
 
-      {/* Fountain Droplet Progress Visualizer */}
+      {/* Simple Progress Bar */}
       <div
         data-testid="light-progress"
         aria-live="polite"
-        className="mt-3 rounded-2xl border border-white/8 bg-[#050e1a]/60 p-3"
+        className="mt-3 rounded-2xl border border-white/8 bg-[#050e1a]/60 px-3.5 py-2.5"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] tabular">
+        <div className="flex items-center justify-between text-xs tabular">
           <span className="font-medium text-ink/90">
             {required > 0
-              ? `喷泉水滴重组：${received} / ${required} 块`
+              ? `正在接收 · ${pct}%`
               : scanning
-                ? "等待二维码进入画面…"
-                : "准备就绪"}
-          </span>
-          <span className="text-muted">
-            {telemetry && telemetry.etaSec > 0
-              ? `预计剩余 ${formatDuration(telemetry.etaSec)}`
-              : telemetry && telemetry.bytesPerSec > 0
-                ? `${formatBytes(telemetry.bytesPerSec)}/s`
-                : "单帧静态码可瞬间完成"}
+                ? "请将二维码对准取景框…"
+                : "对准发送端二维码即可接收"}
           </span>
         </div>
-
-        <ProgressBar
-          className="mt-2"
-          value={received}
-          max={Math.max(required, 1)}
-          label="光码接收进度"
-          tone="beacon"
-        />
-
-        <div
-          aria-hidden="true"
-          className="mt-2.5 grid grid-cols-12 gap-1 sm:grid-cols-24"
-        >
-          {Array.from({ length: DROPLET_SLOTS }, (_, idx) => (
-            <span
-              key={idx}
-              className={clsx(
-                "h-2 rounded-sm transition-colors duration-200",
-                idx < filledSlots ? "bg-sonic shadow-[0_0_8px_rgba(62,233,214,0.65)]" : "bg-white/8",
-              )}
-            />
-          ))}
-        </div>
+        {required > 0 ? (
+          <ProgressBar
+            className="mt-2"
+            value={received}
+            max={Math.max(required, 1)}
+            label="扫码接收进度"
+            tone="beacon"
+          />
+        ) : null}
       </div>
 
       {error ? (

@@ -1,17 +1,21 @@
 /**
- * Always-on ultrasonic receiver service living outside React.
+ * Always-on silent sound receiver service living outside React.
  *
  * Keeps microphone listening alive across tab switches (`发送` <-> `接收`),
- * automatically pauses during local ultrasonic playback to prevent self-decoding
- * and iOS Safari VPIO duplex mode, streams live 18–22 kHz spectrum telemetry,
- * and exposes the 2-second hardware self-check.
+ * automatically pauses during local playback to prevent self-decoding and
+ * iOS Safari VPIO duplex mode, handles both compact-text and chunked envelopes,
+ * and surfaces a silent background fallback hint if the mic filters high frequencies.
  */
 
 import * as engine from "./engine";
 import { deriveReceiveHealth } from "./receive-health";
 import { useAppStore } from "./store";
-import type { AcousticReceiveController, HardwareDiagnosis } from "./types";
-import { acceptIncomingProgress, handleCompletedEnvelope } from "./useIncoming";
+import type { AcousticReceiveController } from "./types";
+import {
+  acceptIncomingProgress,
+  handleCompletedEnvelope,
+  handleDecodedPayload,
+} from "./useIncoming";
 import { formatMicError } from "./util";
 
 const AUTO_RECEIVE_KEY = "sonicdrop.autoReceive";
@@ -115,9 +119,6 @@ export async function startAcousticReceiveService(): Promise<void> {
             state.noteReceiveAudio(level);
             state.setLevel(level);
           },
-          onSpectrum: (snapshot) => {
-            useAppStore.getState().setSpectrum(snapshot);
-          },
           onStats: (stats) => {
             const state = useAppStore.getState();
             state.noteReceiveFrame(stats.framesSeen, stats.framesDecoded);
@@ -130,12 +131,18 @@ export async function startAcousticReceiveService(): Promise<void> {
               progress.msgId,
               progress.received,
               progress.required,
-              progress.transferLength,
             );
+          },
+          onPayload: (payload, msgId) => {
+            useAppStore.getState().noteReceivePacket();
+            void handleDecodedPayload(payload, "acoustic", msgId);
           },
           onEnvelope: (envelopeBytes, msgId) => {
             useAppStore.getState().noteReceivePacket();
             void handleCompletedEnvelope(envelopeBytes, "acoustic", msgId);
+          },
+          onHardwareHint: (hint) => {
+            useAppStore.getState().setMicHint(hint);
           },
           onError: (message) => {
             const state = useAppStore.getState();
@@ -143,7 +150,6 @@ export async function startAcousticReceiveService(): Promise<void> {
             state.pushToast(message, "error");
             state.setListening(false);
             state.setLevel(0);
-            state.setSpectrum(null);
             const failed = controller;
             controller = null;
             lastFailure = message;
@@ -199,27 +205,7 @@ export async function stopAcousticReceiveService(): Promise<void> {
   if (active) await active.stop().catch(() => undefined);
 }
 
-/** Run the 2-second ultrasonic microphone hardware self-check (starts mic if needed). */
-export async function runUltrasonicHardwareCheck(): Promise<HardwareDiagnosis | null> {
-  const store = useAppStore.getState();
-  if (store.hwCheckRunning) return null;
-  store.setHwCheckRunning(true);
-  try {
-    if (!controller) {
-      await startAcousticReceiveService();
-    }
-    if (!controller) {
-      return null;
-    }
-    const diagnosis = await controller.runHardwareCheck();
-    useAppStore.getState().setHwDiagnosis(diagnosis);
-    return diagnosis;
-  } finally {
-    useAppStore.getState().setHwCheckRunning(false);
-  }
-}
-
-/** Pause listening while local speaker plays ultrasonic bursts (avoids self-decode & iOS VPIO). */
+/** Pause listening while local speaker plays sound bursts (avoids self-decode & iOS VPIO). */
 export function pauseAcousticReceiveForPlayback(): void {
   if (!controller && !pending && !abort) return;
   resumeAfterPlayback = true;

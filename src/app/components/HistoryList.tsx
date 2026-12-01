@@ -20,7 +20,7 @@ function HistoryRow({ item }: { item: HistoryItem }) {
     try {
       await navigator.clipboard?.writeText?.(item.text);
       setCopied(true);
-      pushToast("已复制历史文本", "success");
+      pushToast("已复制", "success");
       window.setTimeout(() => setCopied(false), 1600);
     } catch {
       pushToast("无法写入剪贴板", "error");
@@ -50,7 +50,7 @@ function HistoryRow({ item }: { item: HistoryItem }) {
             {item.kind === "text" && item.text ? item.text.slice(0, 60) : item.name}
           </p>
           <p className="mt-0.5 text-[11px] tabular text-muted">
-            {item.transport === "optical" ? "光码" : "声波"} · {kindLabel(item.kind)} ·{" "}
+            {item.transport === "optical" ? "扫码" : "声音"} · {kindLabel(item.kind)} ·{" "}
             {formatBytes(item.size)} · {formatRelativeTime(item.createdAt)}
           </p>
         </div>
@@ -93,21 +93,19 @@ export function HistoryList() {
 
   const handleClear = async () => {
     await clearAllHistory();
-    pushToast("已清空本地传输历史", "info");
+    pushToast("已清空接收记录", "info");
   };
 
   return (
     <section
       data-testid="history-list"
-      aria-label="本地历史记录"
+      aria-label="最近记录"
       className="glass rounded-3xl p-4 md:p-5"
     >
       <div className="mb-3 flex items-center justify-between gap-2">
         <div>
-          <h3 className="text-sm font-semibold text-ink">本地传输历史</h3>
-          <p className="mt-0.5 text-[11px] text-muted">
-            仅保存在本机 IndexedDB（最多 50 条 / 20 MB）
-          </p>
+          <h3 className="text-sm font-semibold text-ink">最近记录</h3>
+          <p className="mt-0.5 text-[11px] text-muted">仅保存在本机，不上传云端</p>
         </div>
         {history.length > 0 ? (
           <button
@@ -124,8 +122,8 @@ export function HistoryList() {
       {history.length === 0 ? (
         <EmptyState
           icon={<Clock className="h-5 w-5" aria-hidden="true" />}
-          title="暂无传输记录"
-          hint="最多 50 条 / 20 MB，数据不上传服务器。"
+          title="暂无接收记录"
+          hint="收到的文字、图片和文件会自动留在这里。"
         />
       ) : (
         <div className="flex flex-col gap-2">

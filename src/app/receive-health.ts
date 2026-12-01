@@ -6,13 +6,9 @@ export interface ReceiveHealthInput {
   error: string | null;
   hidden: boolean;
   level: number;
-  /** Last audio block from the worklet (proves the capture graph is alive). */
   lastAudioAt: number;
-  /** Last block with meaningful energy. */
   lastLoudAt: number;
-  /** Last chirp acquisition. */
   lastFrameAt: number;
-  /** Last successfully decoded packet / complete message. */
   lastPacketAt: number;
   framesSeen: number;
   framesDecoded: number;
@@ -29,8 +25,7 @@ const DECODE_FAILING_MS = 8_000;
 const RECEIVING_MS = 4_000;
 
 /**
- * Turn raw capture telemetry into an honest status. "listening" only means the
- * microphone graph is producing blocks; it is not proof that data is arriving.
+ * Turn raw capture telemetry into a clear, plain-language status.
  */
 export function deriveReceiveHealth(input: ReceiveHealthInput, now = Date.now()): ReceiveHealth {
   const lastAudioAgeMs = age(now, input.lastAudioAt);
@@ -45,12 +40,10 @@ export function deriveReceiveHealth(input: ReceiveHealthInput, now = Date.now())
   } else if (input.hidden) {
     state = "background";
   } else if (lastAudioAgeMs === null || lastAudioAgeMs > NO_AUDIO_MS) {
-    // No worklet blocks at all: the capture graph is dead, not merely quiet.
     state = "no-audio";
   } else if (lastPacketAgeMs !== null && lastPacketAgeMs < RECEIVING_MS) {
     state = "receiving";
   } else if (input.framesSeen > 0 && input.framesDecoded === 0) {
-    // Chirps are being acquired but no packet survives FEC.
     state =
       lastFrameAgeMs !== null && lastFrameAgeMs < DECODE_FAILING_MS
         ? "decode-failing"
@@ -76,24 +69,24 @@ export function deriveReceiveHealth(input: ReceiveHealthInput, now = Date.now())
 export function receiveHealthLabel(health: ReceiveHealth): string {
   switch (health.state) {
     case "off":
-      return "未在聆听";
+      return "未开启";
     case "starting":
       return "正在启动麦克风…";
     case "error":
       return "接收出错";
     case "background":
-      return "页面在后台 · 接收可能暂停";
+      return "页面在后台，声音接收可能暂停";
     case "no-audio":
-      return "麦克风已开启 · 未收到音频数据";
+      return "未检测到麦克风输入";
     case "silent":
-      return "输入电平很低 · 环境安静或麦克风被静音";
+      return "环境较安静或麦克风被静音";
     case "signal-no-frame":
-      return "检测到声音 · 未识别到数据帧";
+      return "正在静音等待接收…";
     case "decode-failing":
-      return "检测到数据帧 · 解码失败";
+      return "正在尝试识别，请稍微靠近…";
     case "receiving":
-      return "正在接收数据";
+      return "正在接收…";
     case "listening":
-      return "麦克风输入正常 · 等待数据帧";
+      return "正在静音等待接收…";
   }
 }

@@ -7,7 +7,10 @@ import {
 } from "../../../src/core/pipeline/advisor";
 
 describe("pipeline/advisor", () => {
-  it("recommends acoustic in the <= 150 B sweet spot", () => {
+  it("recommends acoustic in the <= 120 B sweet spot", () => {
+    expect(ACOUSTIC_SWEET_SPOT_BYTES).toBe(120);
+    expect(ACOUSTIC_HARD_CAP_BYTES).toBe(512);
+
     const empty = adviseTransport(0, "text");
     expect(empty.recommended).toBe("acoustic");
     expect(empty.acousticAllowed).toBe(true);
@@ -21,7 +24,7 @@ describe("pipeline/advisor", () => {
     expect(small.reason).toContain("sweet spot");
   });
 
-  it("recommends optical for 151..4096 B while keeping acoustic allowed", () => {
+  it("recommends optical for 121..512 B while keeping acoustic allowed", () => {
     const medium = adviseTransport(ACOUSTIC_SWEET_SPOT_BYTES + 1, "text");
     expect(medium.recommended).toBe("optical");
     expect(medium.acousticAllowed).toBe(true);
@@ -34,10 +37,10 @@ describe("pipeline/advisor", () => {
     const largeAllowed = adviseTransport(ACOUSTIC_HARD_CAP_BYTES, "image");
     expect(largeAllowed.recommended).toBe("optical");
     expect(largeAllowed.acousticAllowed).toBe(true);
-    expect(largeAllowed.reason).toContain("4096 B");
+    expect(largeAllowed.reason).toContain(`${ACOUSTIC_HARD_CAP_BYTES} B`);
   });
 
-  it("disallows acoustic above the 4096 B compressed hard cap", () => {
+  it("disallows acoustic above the 512 B compressed hard cap", () => {
     const huge = adviseTransport(ACOUSTIC_HARD_CAP_BYTES + 1, "bundle");
     expect(huge.recommended).toBe("optical");
     expect(huge.acousticAllowed).toBe(false);
@@ -45,7 +48,7 @@ describe("pipeline/advisor", () => {
   });
 
   it("preserves monotonic profile ETA ordering and validates inputs", () => {
-    const a = adviseTransport(500, "file");
+    const a = adviseTransport(300, "file");
     expect(a.acousticEtaSec["robust-silent"]).toBeGreaterThan(a.acousticEtaSec["ultra-silent"]);
     expect(a.acousticEtaSec["ultra-silent"]).toBe(a.acousticEtaSec["high-silent"]);
     expect(a.acousticEtaSec["ultra-silent"]).toBeGreaterThan(a.acousticEtaSec["fast-silent"]);

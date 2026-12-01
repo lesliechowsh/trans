@@ -58,9 +58,9 @@ N-32..N    32     Raw 32-byte SHA-256 digest of unencrypted raw payload
 - **ZIP bomb & path-traversal guard (`bundle.ts`)**: `safeFileName` strips `..`/`.` segments, leading slashes, Windows drive prefixes, NUL/control bytes, and forbidden punctuation; `unbundleFiles` caps both declared and actual extracted bytes at `16 MiB` and file count at `1000` (`BundleLimitError`).
 - **Passphrase encryption (`crypto.ts`)**: `inspectEnvelope(bytes)` reveals `needsPassphrase` and public metadata without decrypting; `unpackPayload` throws `PassphraseRequiredError` when missing and `WrongPassphraseError` on bad passphrase or tampered ciphertext/tag.
 - **Transport advisor (`advisor.ts`)**:
-  - `<= 150 B` compressed → recommends `acoustic` (hands-free sweet spot)
-  - `151..4096 B` compressed → recommends `optical` (`acousticAllowed: true` with side-by-side ETA)
-  - `> 4096 B` compressed → recommends `optical` (`acousticAllowed: false`, hard cap `4096 B`)
+  - `<= 120 B` compressed → recommends `acoustic` (hands-free sweet spot)
+  - `121..512 B` compressed → recommends `optical` (`acousticAllowed: true`)
+  - `> 512 B` compressed → recommends `optical` (`acousticAllowed: false`, hard cap `512 B`)
 
 ---
 
@@ -75,21 +75,20 @@ N-32..N    32     Raw 32-byte SHA-256 digest of unencrypted raw payload
 
 ## 3. Truly-Inaudible Ultrasonic Transport (`src/core/acoustic/`, `src/audio/`, `src/workers/acoustic.worker.ts`)
 
-### Five-Layer Inaudibility Spec
+### Five-Layer Inaudibility & Room-Reliability Spec
 
-1. **Carrier floor ≥ 18.5 kHz (default ≥ 19.0 kHz)**: Uses `ggwave` Mono-Tone (`MT_*`) and Dual-Tone (`DT_*`) protocols shifted via `txProtocolSetFreqStart`/`rxProtocolSetFreqStart` BEFORE `ggwave.init(params)` — never default `ULTRASOUND_*` (which starts at 15.0 kHz).
-2. **Zero multi-tone IMD by default**: Default `ultra-silent` (`MT_FASTEST`, `bin=405`, `18,984–19,734 Hz`), `high-silent` (`MT_FASTEST`, `bin=410`, `19,219–19,969 Hz`), and `robust-silent` (`MT_FAST`, `bin=405`) emit **1 tone at a time** (zero intermodulation difference tones). `fast-silent` (`DT_FASTEST`, `bin=395`, `18,469–20,016 Hz`) uses 2 tones at reduced volume (`15`).
+1. **Carrier floor ≥ 18.5 kHz**: Uses `ggwave` Mono-Tone (`MT_*`) and Dual-Tone (`DT_*`) protocols shifted via `txProtocolSetFreqStart`/`rxProtocolSetFreqStart` BEFORE `ggwave.init(params)` — never default `ULTRASOUND_*` (which starts at 15.0 kHz).
+2. **Zero multi-tone IMD by default**: Default `ultra-silent` (`MT_FASTEST`, `bin=396`, `18,562.5–19,265.6 Hz`, `defaultVolume: 24`), `high-silent` (`MT_FASTEST`, `bin=410`, `19,219–19,969 Hz`), and `robust-silent` (`MT_FAST`, `bin=405`) emit **1 tone at a time** (zero intermodulation difference tones). `fast-silent` (`DT_FASTEST`, `bin=395`, `18,469–20,016 Hz`) uses 2 tones at reduced volume (`15`).
 3. **Speaker-linear drive ceiling**: `clampSafeVolume` hard-caps ggwave volume to `[5, 25]`; `applyUltrasonicHighPass` enforces a strictly linear peak ceiling `<= 0.35`.
-4. **Click-free burst envelope + zero-phase HPF**: `applyBurstEnvelope` locates actual non-zero burst edges (`|x| > 1e-5`) and applies a 20 ms Hann fade-in/out; `applyUltrasonicHighPass` runs a cascaded zero-phase 4th-order Butterworth HPF at `fMin - 500 Hz`.
+4. **Click-free burst envelope + zero-phase TX HPF + stateful RX fan-noise HPF**: `applyBurstEnvelope` locates actual non-zero burst edges (`|x| > 1e-5`) and applies a 20 ms Hann fade-in/out; `applyUltrasonicHighPass` runs a cascaded zero-phase 4th-order Butterworth HPF at `fMin - 500 Hz`. On RX, `UltrasonicRxFilter` applies a stateful streaming 4th-order Butterworth HPF at `17,500 Hz` + band-limited RMS soft AGC (capped at `15×` gain and peak `<= 0.85`) before `ggwave.decode()`, stripping >60 dB of ambient fan noise and speech.
 5. **Hard CI spectral gate**: `measureAudibleLeakageDb` (4096-pt Hann Welch PSD) asserts `leakageDbc <= -70 dBc` below `17.5 kHz` across all 4 profiles.
 
 ### Fixed-Length Framing (`framing.ts`)
 
-- `SHORT_FRAME_BYTES = 32` (`0x53`, up to 25 B payload + flags + CRC32)
-- `STD_FRAME_BYTES = 64` (exact empirical `kMaxLengthFixed = 64` ceiling of `@vpalmisano/ggwave@0.4.3-2`):
-  - Single-frame (`0x54`, up to 57 B payload + flags + CRC32)
-  - Fountain single-frame (`0x52`, up to 58 B payload + CRC32)
-  - Transparent 2-part multi-frame (`0x50`, `2 × 64 B = 128 B`, up to `110 B` payload): carries compact `SD3` URL/OTP envelopes (`58..110 B`) and `74 B` compact / `88 B` v2 `mtu = 64` RaptorQ droplets seamlessly across all 4 silent profiles (including `high-silent`) via `AcousticPartReassembler` inside `UltrasonicReceiver`.
+- `SHORT_FRAME_BYTES = 32` / `STD_FRAME_BYTES = 64` (exact empirical `kMaxLengthFixed = 64` ceiling of `@vpalmisano/ggwave@0.4.3-2`):
+  - **Ultra-compact text fast-path (zero fragmentation)**: `SHORT_TEXT_MAGIC = 0x55` (`32 B`, up to `25 B`) and `STD_TEXT_MAGIC = 0x56` (`64 B`, up to `57 B`) carry plain unencrypted short text/URLs/OTPs in a single unfragmented burst.
+  - **Zero-fragmentation multi-chunk + XOR parity**: `CHUNK_FRAME_MAGIC = 0x43` (`52 B` data/frame) + `PARITY_FRAME_MAGIC = 0x58` (interleaved pairwise & full-block XOR parity) via `encodeAcousticChunks` / `AcousticChunkAssembler` carry `58..512 B` payloads with immediate single-chunk erasure recovery and zero 2-part cliff.
+  - Legacy single (`0x53`/`0x54`), fountain (`0x52`), and transparent 2-part (`0x50`) frames remain supported for backwards compatibility.
 - Always enables `GGWAVE_OPERATING_MODE_USE_DSS`, copies Embind views immediately, and feeds RX in `>= 4096`-sample chunks so both `44.1 kHz` and `48 kHz` hardware decode cleanly.
 - `MicCapture` disables AEC/NS/AGC and pauses during `SoundPlayer` playback; `diagnoseUltrasonicHardware` checks mic high-frequency response and suggests Optical mode if OS low-pass filtering (e.g. iOS Safari VPIO / macOS Voice Isolation) is detected.
 
@@ -102,12 +101,12 @@ N-32..N    32     Raw 32-byte SHA-256 digest of unencrypted raw payload
   - `"SD2S:" + base45(envelope || crc32_be)`: Single-frame static QR fast-path (non-flashing crisp QR for short payloads up to `singleFrameMaxBytes`).
   - `"SD2F:" + base45(fountainPacket)`: Multi-frame RaptorQ fountain droplet.
 - **Adaptive Density Presets (`presets.ts`)**:
-  - `robust`: `mtu = 320`, `18 fps`, `ecc = "L"`, `border = 4`, `singleFrameMaxBytes = 340`
-  - `balanced` (default): `mtu = 640`, `15 fps`, `ecc = "L"`, `border = 4`, `singleFrameMaxBytes = 680`
+  - `robust`: `mtu = 320`, `8 fps`, `ecc = "L"`, `border = 4`, `singleFrameMaxBytes = 340`
+  - `balanced` (default): `mtu = 400`, `10 fps`, `ecc = "L"`, `border = 4`, `singleFrameMaxBytes = 420` (large crisp modules + 100 ms/frame beats 30 fps camera rolling-shutter tearing)
   - `turbo`: `mtu = 1096`, `12 fps`, `ecc = "L"`, `border = 4`, `singleFrameMaxBytes = 1140`
 - **Zero-jank TX & RX (`src/optical/`)**:
-  - TX (`OpticalTransmitter`): synchronous `uqr` matrix + single batched `Path2D` canvas draw (`#000000` on `#FFFFFF`), static mode renders once with zero `rAF` churn.
-  - RX (`OpticalScanner`): `video.requestVideoFrameCallback` → native `BarcodeDetector` fast-path with automatic fallback to `optical-rx.worker.ts` (`zxing-wasm/reader`, self-hosted `.wasm` via `?url`), emitting live AR `QuadPosition` corners.
+  - TX (`OpticalTransmitter`): synchronous `uqr` matrix + single batched `Path2D` canvas draw (`#000000` on `#FFFFFF`), static mode renders once with zero `rAF` churn; never rendered before user starts sending.
+  - RX (`OpticalScanner`): `video.requestVideoFrameCallback` → native `BarcodeDetector` fast-path with automatic fallback to `optical-rx.worker.ts` (`zxing-wasm/reader`, self-hosted `.wasm` via `?url`) both when unsupported and after 20 consecutive native miss frames, emitting live AR `QuadPosition` corners.
   - Pro camera controls (`camera.ts`, multi-lens switching, capability-gated torch/zoom, continuous focus) + `WakeLockManager` (`wakelock.ts`).
 
 ---

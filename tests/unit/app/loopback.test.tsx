@@ -16,14 +16,19 @@ beforeEach(() => {
 });
 
 describe("diagnostics self-tests in SettingsSheet", () => {
-  it("renders PASS and JSON details for acoustic and optical loopback self-tests", async () => {
+  it("renders PASS and JSON details inside collapsed advanced diagnostics", async () => {
     const user = userEvent.setup();
     render(<App />);
 
     await user.click(screen.getByTestId("settings-button"));
     expect(screen.getByRole("dialog")).toBeInTheDocument();
 
-    expect(screen.getByTestId("acoustic-loopback-result")).toHaveTextContent("尚未运行");
+    const diagnostics = screen.getByTestId("advanced-diagnostics");
+    expect(diagnostics).not.toHaveAttribute("open");
+    await user.click(diagnostics.querySelector("summary")!);
+    expect(diagnostics).toHaveAttribute("open");
+
+    expect(screen.getByTestId("acoustic-loopback-result")).toHaveTextContent("尚未检测");
     await user.click(screen.getByTestId("btn-acoustic-loopback"));
 
     await waitFor(() =>
@@ -55,12 +60,14 @@ describe("diagnostics self-tests in SettingsSheet", () => {
       bytes: 0,
       durationMs: 12,
       leakageDbc: -50,
-      detail: "未能在回环中解出超声波数据帧。",
+      detail: "未能解码自检信号，请重试。",
     });
     const user = userEvent.setup();
     render(<App />);
 
     await user.click(screen.getByTestId("settings-button"));
+    const diagnostics = screen.getByTestId("advanced-diagnostics");
+    await user.click(diagnostics.querySelector("summary")!);
     await user.click(screen.getByTestId("btn-acoustic-loopback"));
 
     await waitFor(() =>

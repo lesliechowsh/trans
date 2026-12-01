@@ -1,10 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Activity,
   ArrowRightLeft,
-  ChevronDown,
-  ChevronUp,
-  Ear,
   Loader2,
   Mic,
   QrCode,
@@ -15,7 +11,6 @@ import clsx from "clsx";
 import * as engine from "../engine";
 import { receiveHealthLabel } from "../receive-health";
 import {
-  runUltrasonicHardwareCheck,
   startAcousticReceiveService,
   stopAcousticReceiveService,
 } from "../receive-service";
@@ -30,10 +25,7 @@ import { handleCompletedEnvelope } from "../useIncoming";
 import { HistoryList } from "./HistoryList";
 import { IncomingList } from "./IncomingList";
 import { OpticalViewfinder } from "./OpticalViewfinder";
-import { UltrasonicSpectrum } from "./UltrasonicSpectrum";
-import { StatusPill, Switch } from "./ui";
-
-const CALIBRATION_FREQS = [18_000, 18_500, 19_000, 19_500] as const;
+import { ProgressBar, StatusPill } from "./ui";
 
 export function ReceiveView() {
   const receiveMode = useAppStore((state) => state.receiveMode);
@@ -41,17 +33,10 @@ export function ReceiveView() {
   const listening = useAppStore((state) => state.listening);
   const receiveStarting = useAppStore((state) => state.receiveStarting);
   const receiveError = useAppStore((state) => state.receiveError);
+  const micHint = useAppStore((state) => state.micHint);
   const receiveHealth = useAppStore((state) => state.receiveHealth);
-  const spectrum = useAppStore((state) => state.spectrum);
-  const hwDiagnosis = useAppStore((state) => state.hwDiagnosis);
-  const hwCheckRunning = useAppStore((state) => state.hwCheckRunning);
-  const settings = useAppStore((state) => state.settings);
-  const updateSetting = useAppStore((state) => state.updateSetting);
+  const incoming = useAppStore((state) => state.incoming);
   const pushToast = useAppStore((state) => state.pushToast);
-
-  // Silent floor calibration panel
-  const [calibOpen, setCalibOpen] = useState(false);
-  const [calibPlayingHz, setCalibPlayingHz] = useState<number | null>(null);
 
   // Optical camera receive state
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -66,7 +51,6 @@ export function ReceiveView() {
   const [activeDeviceId, setActiveDeviceId] = useState<string | null>(null);
   const [capabilities, setCapabilities] = useState<OpticalCameraCapabilities | null>(null);
   const [torchOn, setTorchOn] = useState(false);
-  const [zoomValue, setZoomValue] = useState(1);
 
   const stopCameraScan = useCallback(async () => {
     opticalAbortRef.current?.abort();
@@ -125,10 +109,7 @@ export function ReceiveView() {
             void stopCameraScan();
           },
         },
-        {
-          signal: abort.signal,
-          preferNative: settings.preferNativeBarcode,
-        },
+        { signal: abort.signal },
       );
 
       if (abort.signal.aborted) {
@@ -140,7 +121,6 @@ export function ReceiveView() {
       setCamScanning(true);
       setCapabilities(ctrl.capabilities);
       setActiveDeviceId(ctrl.activeDeviceId);
-      setZoomValue(ctrl.capabilities.zoom?.min ?? 1);
       const list = await ctrl.listCameras();
       setCameras(list);
     } catch (err: unknown) {
@@ -162,9 +142,8 @@ export function ReceiveView() {
       setCapabilities(nextCaps);
       setActiveDeviceId(deviceId);
       setTorchOn(false);
-      setZoomValue(nextCaps.zoom?.min ?? 1);
     } catch (err: unknown) {
-      pushToast(err instanceof Error ? err.message : "切换摄像头失败", "error");
+      pushToast(err instanceof Error ? err.message : "切换镜头失败", "error");
     }
   };
 
@@ -176,218 +155,176 @@ export function ReceiveView() {
     if (ok) setTorchOn(next);
   };
 
-  const handleZoomChange = async (nextZoom: number) => {
-    const ctrl = opticalCtrlRef.current;
-    if (!ctrl) return;
-    setZoomValue(nextZoom);
-    await ctrl.setZoom(nextZoom);
-  };
-
-  const playCalibTone = async (hz: number) => {
-    if (calibPlayingHz !== null) return;
-    engine.primeAudio();
-    setCalibPlayingHz(hz);
-    try {
-      const res = await engine.playSilentCalibration(hz, 0.65);
-      if (!res.ok && res.reason) {
-        pushToast(res.reason, "error");
-      }
-    } finally {
-      setCalibPlayingHz(null);
-    }
-  };
+  const activeAcousticIncoming = incoming.find(
+    (item) => item.transport === "acoustic" && item.status === "receiving",
+  );
+  const acousticPct =
+    activeAcousticIncoming && activeAcousticIncoming.total > 0
+      ? Math.min(
+          99,
+          Math.round((activeAcousticIncoming.received / activeAcousticIncoming.total) * 100),
+        )
+      : 0;
 
   const healthTone =
     receiveHealth.state === "receiving"
       ? "ok"
-      : receiveHealth.state === "listening"
+      : receiveHealth.state === "listening" || receiveHealth.state === "signal-no-frame"
         ? "live"
-        : receiveHealth.state === "error" ||
-            receiveHealth.state === "no-audio" ||
-            receiveHealth.state === "decode-failing"
+        : receiveHealth.state === "error" || receiveHealth.state === "no-audio"
           ? "warn"
           : "idle";
 
   return (
-    <div className="flex flex-col gap-4">
-      {/* Mode Pill: Acoustic Listen vs Optical Scan */}
-      <div className="glass flex flex-wrap items-center justify-between gap-3 rounded-2xl px-3.5 py-2.5">
-        <div role="tablist" aria-label="接收通道" className="flex items-center gap-1.5">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={receiveMode === "acoustic"}
-            data-testid="receive-mode-acoustic"
-            onClick={() => switchReceiveMode("acoustic")}
-            className={clsx(
-              "inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold transition",
-              receiveMode === "acoustic"
-                ? "bg-sonic/18 text-sonic-soft ring-1 ring-sonic/45"
-                : "text-muted hover:bg-white/6 hover:text-ink",
-            )}
-          >
-            <Radio className="h-3.5 w-3.5" aria-hidden="true" />
-            无声监听
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={receiveMode === "optical"}
-            data-testid="receive-mode-optical"
-            onClick={() => switchReceiveMode("optical")}
-            className={clsx(
-              "inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold transition",
-              receiveMode === "optical"
-                ? "bg-beacon/20 text-beacon ring-1 ring-beacon/45"
-                : "text-muted hover:bg-white/6 hover:text-ink",
-            )}
-          >
-            <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
-            光码扫码
-          </button>
-        </div>
-
-        <label className="flex items-center gap-2 text-xs text-muted">
-          <span>收到自动复制</span>
-          <Switch
-            checked={settings.autoCopy}
-            onChange={(next) => updateSetting("autoCopy", next)}
-            label="收到文本后自动复制"
-          />
-        </label>
+    <div className="mx-auto flex w-full max-w-xl flex-col gap-4">
+      {/* Clean 2-Button Toggle: Sound vs QR */}
+      <div
+        role="tablist"
+        aria-label="接收方式"
+        className="glass grid grid-cols-2 gap-1.5 rounded-2xl p-1.5"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={receiveMode === "acoustic"}
+          data-testid="receive-mode-acoustic"
+          onClick={() => switchReceiveMode("acoustic")}
+          className={clsx(
+            "flex items-center justify-center gap-2 rounded-xl py-2 text-xs font-semibold transition",
+            receiveMode === "acoustic"
+              ? "bg-sonic/18 text-sonic-soft ring-1 ring-sonic/45"
+              : "text-muted hover:bg-white/6 hover:text-ink",
+          )}
+        >
+          <Radio className="h-3.5 w-3.5" aria-hidden="true" />
+          声音接收
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={receiveMode === "optical"}
+          data-testid="receive-mode-optical"
+          onClick={() => switchReceiveMode("optical")}
+          className={clsx(
+            "flex items-center justify-center gap-2 rounded-xl py-2 text-xs font-semibold transition",
+            receiveMode === "optical"
+              ? "bg-beacon/20 text-beacon ring-1 ring-beacon/45"
+              : "text-muted hover:bg-white/6 hover:text-ink",
+          )}
+        >
+          <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
+          扫码接收
+        </button>
       </div>
 
-      {/* Active Receiver Panel */}
+      {/* Active Receiver Card */}
       {receiveMode === "acoustic" ? (
-        <section className="glass flex flex-col gap-3.5 rounded-3xl p-4 md:p-5">
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <div>
-              <h2 className="flex items-center gap-2 text-sm font-semibold text-ink">
-                <Radio className="h-4 w-4 text-sonic" aria-hidden="true" />
-                18.5–20 kHz 无声超声波监听
-              </h2>
-              <p className="mt-0.5 text-xs text-muted">
-                开启后可自动解码附近发出的无声超声波文本与短数据；切到其他页面仍可按需恢复。
-              </p>
-            </div>
+        <section className="glass flex flex-col items-center gap-4 rounded-3xl p-5 text-center">
+          <div className="flex w-full items-center justify-between">
+            <h2 className="text-sm font-semibold text-ink">声音接收</h2>
             <StatusPill tone={healthTone}>{receiveHealthLabel(receiveHealth)}</StatusPill>
           </div>
 
-          <UltrasonicSpectrum snapshot={spectrum} active={listening} />
+          {/* Calm Living Pulse Circle */}
+          <div className="flex flex-col items-center py-3">
+            <div
+              className={clsx(
+                "relative flex h-24 w-24 items-center justify-center rounded-full border transition-all duration-300",
+                listening
+                  ? "border-sonic/50 bg-sonic/12 shadow-[0_0_48px_-10px_rgba(62,233,214,0.65)]"
+                  : "border-white/12 bg-white/4",
+              )}
+            >
+              {listening ? (
+                <span
+                  aria-hidden="true"
+                  className="pulse-dot absolute inset-2 rounded-full border border-sonic/35"
+                />
+              ) : null}
+              <Mic
+                className={clsx("h-8 w-8", listening ? "text-sonic" : "text-muted")}
+                aria-hidden="true"
+              />
+            </div>
 
-          <div className="flex flex-wrap gap-2">
+            <p className="mt-3 text-sm font-medium text-ink">
+              {listening ? "正在静音等待接收…" : "开启后靠近发送端即可自动接收"}
+            </p>
+            <p className="mt-1 text-xs text-muted">
+              {listening
+                ? "保持两台设备靠近，无需任何额外操作"
+                : "适合快速接收文字、链接和验证码"}
+            </p>
+          </div>
+
+          {/* Active Multi-Chunk Audio Progress */}
+          {activeAcousticIncoming ? (
+            <div className="w-full rounded-2xl border border-white/8 bg-[#050e1a]/55 px-3.5 py-2.5 text-left">
+              <div className="flex items-center justify-between text-xs tabular text-sonic-soft">
+                <span>正在接收</span>
+                <span>{acousticPct}%</span>
+              </div>
+              <ProgressBar
+                className="mt-2"
+                value={activeAcousticIncoming.received}
+                max={Math.max(activeAcousticIncoming.total, 1)}
+                label="声音接收进度"
+              />
+            </div>
+          ) : null}
+
+          <div className="flex w-full gap-2">
             {!listening ? (
               <button
                 type="button"
                 data-testid="btn-listen"
                 onClick={() => void startAcousticReceiveService()}
                 disabled={receiveStarting}
-                className="btn-primary h-11 flex-1 px-4 text-sm"
+                className="btn-primary h-12 flex-1 px-5 text-sm"
               >
                 {receiveStarting ? (
                   <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                 ) : (
                   <Mic className="h-4 w-4" aria-hidden="true" />
                 )}
-                {receiveStarting ? "正在启动麦克风…" : "开启无声监听"}
+                {receiveStarting ? "正在开启…" : "开启声音接收"}
               </button>
             ) : (
               <button
                 type="button"
                 data-testid="btn-stop"
                 onClick={() => void stopAcousticReceiveService()}
-                className="btn-secondary h-11 flex-1 border-rose-400/35 px-4 text-sm text-rose-200 hover:bg-rose-400/15"
+                className="btn-secondary h-12 flex-1 border-rose-400/35 px-5 text-sm text-rose-200 hover:bg-rose-400/15"
               >
                 <Square className="h-4 w-4" aria-hidden="true" />
-                停止监听
+                停止
               </button>
             )}
-
-            <button
-              type="button"
-              data-testid="btn-hw-check"
-              onClick={() => void runUltrasonicHardwareCheck()}
-              disabled={hwCheckRunning}
-              className="btn-secondary h-11 px-4 text-xs"
-            >
-              {hwCheckRunning ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-              ) : (
-                <Activity className="h-3.5 w-3.5 text-sonic" aria-hidden="true" />
-              )}
-              {hwCheckRunning ? "2 秒频响检测中…" : "麦克风超声波自检"}
-            </button>
           </div>
 
-          {/* 2-Second Hardware Self-Check Diagnosis */}
-          {hwDiagnosis ? (
+          {/* Silent Background Diagnosis Hint */}
+          {micHint ? (
             <div
-              data-testid="hw-check-result"
-              className={clsx(
-                "flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-3.5 py-2.5 text-xs",
-                hwDiagnosis.status === "ok"
-                  ? "border-emerald-400/30 bg-emerald-400/10 text-emerald-100"
-                  : "border-amber-400/35 bg-amber-400/10 text-amber-100",
-              )}
+              data-testid="mic-hint"
+              className="flex w-full flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-400/35 bg-amber-400/10 px-3.5 py-2.5 text-left text-xs text-amber-100"
             >
-              <p className="min-w-0 flex-1 leading-relaxed">{hwDiagnosis.summary}</p>
-              {hwDiagnosis.suggestOptical ? (
-                <button
-                  type="button"
-                  onClick={() => setReceiveMode("optical")}
-                  className="btn-secondary shrink-0 px-3 py-1.5 text-xs"
-                >
-                  <ArrowRightLeft className="h-3.5 w-3.5" aria-hidden="true" />
-                  切换为光码
-                </button>
-              ) : null}
+              <p className="min-w-0 flex-1 leading-relaxed">{micHint}</p>
+              <button
+                type="button"
+                onClick={() => switchReceiveMode("optical")}
+                className="btn-secondary shrink-0 px-3 py-1.5 text-xs"
+              >
+                <ArrowRightLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                切换扫码接收
+              </button>
             </div>
           ) : null}
 
           {receiveError ? (
-            <p className="rounded-xl border border-rose-400/30 bg-rose-400/10 px-3 py-2 text-xs text-rose-200">
+            <p className="w-full rounded-xl border border-rose-400/30 bg-rose-400/10 px-3 py-2 text-left text-xs leading-relaxed text-rose-200">
               {receiveError}
             </p>
           ) : null}
-
-          {/* Expandable Silent Floor Hearing Calibration */}
-          <div className="rounded-2xl border border-white/8 bg-[#050e1a]/50 px-3.5 py-2.5">
-            <button
-              type="button"
-              onClick={() => setCalibOpen((v) => !v)}
-              className="flex w-full items-center justify-between text-xs font-medium text-muted hover:text-ink"
-            >
-              <span className="inline-flex items-center gap-1.5">
-                <Ear className="h-3.5 w-3.5 text-sonic" aria-hidden="true" />
-                听觉静默底限校准（确认哪一频段对你完全不可闻）
-              </span>
-              {calibOpen ? (
-                <ChevronUp className="h-4 w-4" aria-hidden="true" />
-              ) : (
-                <ChevronDown className="h-4 w-4" aria-hidden="true" />
-              )}
-            </button>
-            {calibOpen ? (
-              <div className="mt-3 space-y-2">
-                <p className="text-[11px] leading-relaxed text-muted">
-                  点击试听 0.65 秒柔和无爆音高频脉冲。年轻人通常在 18.5–19.0 kHz 以上彻底听不见；默认发送使用 19.0 kHz。
-                </p>
-                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                  {CALIBRATION_FREQS.map((hz) => (
-                    <button
-                      key={hz}
-                      type="button"
-                      disabled={calibPlayingHz !== null}
-                      onClick={() => void playCalibTone(hz)}
-                      className="btn-secondary py-2 text-xs tabular"
-                    >
-                      {calibPlayingHz === hz ? "播放中…" : `${(hz / 1000).toFixed(1)} kHz`}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ) : null}
-          </div>
         </section>
       ) : (
         <OpticalViewfinder
@@ -400,21 +337,16 @@ export function ReceiveView() {
           activeDeviceId={activeDeviceId}
           capabilities={capabilities}
           torchOn={torchOn}
-          zoomValue={zoomValue}
           onStart={() => void startCameraScan()}
           onStop={() => void stopCameraScan()}
           onSwitchCamera={(id) => void handleSwitchCamera(id)}
           onToggleTorch={() => void handleToggleTorch()}
-          onZoomChange={(z) => void handleZoomChange(z)}
         />
       )}
 
       {/* Unified Incoming Feed */}
       <section className="glass rounded-3xl p-4 md:p-5">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-semibold text-ink">收到的消息</h3>
-          <span className="text-[11px] text-muted">端到端 SHA-256 核对 · 本地解包</span>
-        </div>
+        <h3 className="mb-3 text-sm font-semibold text-ink">收到的内容</h3>
         <IncomingList />
       </section>
 

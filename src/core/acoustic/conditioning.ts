@@ -5,12 +5,24 @@ import { DEFAULT_AUDIBLE_CUTOFF_HZ } from "./profiles";
 export const DEFAULT_FADE_MS = 20;
 /** Default linear amplitude ceiling keeping consumer speakers strictly linear. */
 export const DEFAULT_LINEAR_CEILING = 0.35;
+/** Default RX Butterworth high-pass cutoff stripping computer fan & speech noise. */
+export const DEFAULT_RX_HIGHPASS_HZ = 17_500;
+/** Default RX band-limited soft AGC target RMS. */
+export const DEFAULT_RX_TARGET_RMS = 0.12;
+/** Default RX soft AGC maximum gain multiplier. */
+export const DEFAULT_RX_MAX_GAIN = 15;
+/** Default RX soft AGC linear peak ceiling. */
+export const DEFAULT_RX_PEAK_CEILING = 0.85;
+/** Minimum ultrasonic RMS required before soft AGC engages (prevents boosting dead silence). */
+export const DEFAULT_RX_NOISE_GATE_RMS = 1e-4;
 /** Threshold distinguishing real waveform samples from leading/trailing digital silence. */
 const ACTIVE_SAMPLE_EPS = 1e-5;
 /** Padding samples around zero-phase filtering so filter impulse responses settle cleanly. */
 const FILTER_PAD_SAMPLES = 128;
 /** Welch PSD FFT length (48000 / 4096 = 11.71875 Hz bin resolution). */
 const PSD_FFT_SIZE = 4096;
+/** Short gain ramp length (samples) inside RX soft AGC to prevent chunk-edge steps. */
+const RX_AGC_RAMP_SAMPLES = 64;
 
 /** Exact Butterworth Q factors for a cascaded 4th-order (2-biquad) section. */
 const BUTTERWORTH_4TH_Q: readonly [number, number] = [
@@ -335,4 +347,154 @@ export function measureBoundaryDiscontinuity(
     offsetJump,
     edgeEnvelopeRatio: edgePeak / peak,
   };
+}
+
+export interface UltrasonicRxFilterOptions {
+  readonly sampleRate: number;
+  readonly cutoffHz?: number;
+  readonly targetRms?: number;
+  readonly maxGain?: number;
+  readonly peakCeiling?: number;
+  readonly noiseGateRms?: number;
+}
+
+interface StatefulBiquadStage {
+  readonly coeffs: BiquadCoeffs;
+  x1: number;
+  x2: number;
+  y1: number;
+  y2: number;
+}
+
+/**
+ * Stateful streaming RX pre-filter for real-room ultrasonic reception:
+ * 1. Cascaded 2-stage (4th-order) Butterworth HPF at 17.5 kHz maintaining biquad
+ *    delay state across consecutive `process()` chunks (zero boundary clicks),
+ *    stripping >50–90 dB of computer fan noise, AC hum, keyboard clicks, and speech.
+ * 2. Band-limited soft RMS AGC gently lifting weak 1 m ultrasonic bursts into
+ *    ggwave's optimal dynamic range while leaving dead silence unamplified.
+ */
+export class UltrasonicRxFilter {
+  readonly sampleRate: number;
+  readonly cutoffHz: number;
+  private readonly targetRms: number;
+  private readonly maxGain: number;
+  private readonly peakCeiling: number;
+  private readonly noiseGateRms: number;
+  private readonly stages: StatefulBiquadStage[];
+  private lastGain = 1;
+  private wasSilent = true;
+
+  constructor(options: UltrasonicRxFilterOptions) {
+    if (!Number.isFinite(options.sampleRate) || options.sampleRate <= 0) {
+      throw new RangeError(`UltrasonicRxFilter requires positive sampleRate, got ${options.sampleRate}`);
+    }
+    this.sampleRate = options.sampleRate;
+    const rawCutoff = options.cutoffHz ?? DEFAULT_RX_HIGHPASS_HZ;
+    this.cutoffHz = Math.min(Math.max(rawCutoff, 100), this.sampleRate * 0.45);
+    this.targetRms = options.targetRms ?? DEFAULT_RX_TARGET_RMS;
+    this.maxGain = options.maxGain ?? DEFAULT_RX_MAX_GAIN;
+    this.peakCeiling = options.peakCeiling ?? DEFAULT_RX_PEAK_CEILING;
+    this.noiseGateRms = options.noiseGateRms ?? DEFAULT_RX_NOISE_GATE_RMS;
+
+    this.stages = BUTTERWORTH_4TH_Q.map((q) => ({
+      coeffs: designHighPassBiquad(this.cutoffHz, this.sampleRate, q),
+      x1: 0,
+      x2: 0,
+      y1: 0,
+      y2: 0,
+    }));
+  }
+
+  /** Filter and level-condition an arbitrary-sized streaming mono PCM chunk. */
+  process(samples: Float32Array): Float32Array {
+    const n = samples.length;
+    if (n === 0) return new Float32Array(0);
+
+    const out = new Float32Array(n);
+    const s0 = this.stages[0]!;
+    const s1 = this.stages[1]!;
+    const c0 = s0.coeffs;
+    const c1 = s1.coeffs;
+
+    let s0x1 = s0.x1;
+    let s0x2 = s0.x2;
+    let s0y1 = s0.y1;
+    let s0y2 = s0.y2;
+
+    let s1x1 = s1.x1;
+    let s1x2 = s1.x2;
+    let s1y1 = s1.y1;
+    let s1y2 = s1.y2;
+
+    let sumSq = 0;
+    let peak = 0;
+
+    for (let i = 0; i < n; i++) {
+      const x0 = samples[i]!;
+      const m0 = c0.b0 * x0 + c0.b1 * s0x1 + c0.b2 * s0x2 - c0.a1 * s0y1 - c0.a2 * s0y2;
+      s0x2 = s0x1;
+      s0x1 = x0;
+      s0y2 = s0y1;
+      s0y1 = m0;
+
+      const y0 = c1.b0 * m0 + c1.b1 * s1x1 + c1.b2 * s1x2 - c1.a1 * s1y1 - c1.a2 * s1y2;
+      s1x2 = s1x1;
+      s1x1 = m0;
+      s1y2 = s1y1;
+      s1y1 = y0;
+
+      out[i] = y0;
+      sumSq += y0 * y0;
+      const absY = Math.abs(y0);
+      if (absY > peak) peak = absY;
+    }
+
+    s0.x1 = s0x1;
+    s0.x2 = s0x2;
+    s0.y1 = s0y1;
+    s0.y2 = s0y2;
+    s1.x1 = s1x1;
+    s1.x2 = s1x2;
+    s1.y1 = s1y1;
+    s1.y2 = s1y2;
+
+    const rms = Math.sqrt(sumSq / n);
+    let nextGain = 1;
+    if (rms > this.noiseGateRms) {
+      const rawGain = Math.min(this.maxGain, this.targetRms / rms);
+      const blendedGain = this.wasSilent ? rawGain : this.lastGain * 0.5 + rawGain * 0.5;
+      nextGain = peak > 0 ? Math.min(blendedGain, this.peakCeiling / peak) : blendedGain;
+      this.wasSilent = false;
+    } else {
+      this.wasSilent = true;
+    }
+
+    const ceilingGain = peak > 0 ? this.peakCeiling / peak : this.maxGain;
+    const startGain = Math.min(this.lastGain, ceilingGain);
+    const ramp = Math.min(RX_AGC_RAMP_SAMPLES, n);
+    for (let i = 0; i < ramp; i++) {
+      const g = startGain + ((nextGain - startGain) * (i + 1)) / ramp;
+      out[i] = out[i]! * g;
+    }
+    if (nextGain !== 1) {
+      for (let i = ramp; i < n; i++) {
+        out[i] = out[i]! * nextGain;
+      }
+    }
+    this.lastGain = nextGain;
+    return out;
+  }
+
+  /** Clear biquad filter state and AGC history. */
+  reset(): void {
+    for (const stage of this.stages) {
+      stage.x1 = 0;
+      stage.x2 = 0;
+      stage.y1 = 0;
+      stage.y2 = 0;
+    }
+    this.lastGain = 1;
+    this.wasSilent = true;
+  }
 }

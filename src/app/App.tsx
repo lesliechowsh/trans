@@ -22,7 +22,7 @@ export default function App() {
     void engine.initCoreRuntime().catch(() => undefined);
     void useAppStore.getState().loadHistory();
 
-    // Handle Android PWA Web Share Target prefill (`?title=&text=&url=`)
+    // Handle share-target prefill (`?title=&text=&url=`)
     const shared = consumeShareTargetQuery();
     if (shared) {
       const store = useAppStore.getState();
@@ -32,7 +32,7 @@ export default function App() {
     }
   }, []);
 
-  // Always-on ultrasonic listen when mic permission was already granted.
+  // Always-on sound listen when mic permission was already granted.
   useEffect(() => {
     void maybeAutoStartAcousticReceive();
     const onVisible = () => {
@@ -99,11 +99,11 @@ export default function App() {
     <div className="relative min-h-dvh overflow-x-hidden">
       <div
         aria-hidden="true"
-        className="ambient-orb -right-24 top-[-6rem] h-80 w-80 bg-[#3ee9d6]/22"
+        className="ambient-orb -right-24 top-[-6rem] h-80 w-80 bg-[#3ee9d6]/20"
       />
       <div
         aria-hidden="true"
-        className="ambient-orb -left-24 top-40 h-72 w-72 bg-[#5aa9ff]/18"
+        className="ambient-orb -left-24 top-40 h-72 w-72 bg-[#5aa9ff]/16"
         style={{ animationDelay: "-7s" }}
       />
 
@@ -119,7 +119,7 @@ export default function App() {
 
       <main
         id="main"
-        className="relative z-10 mx-auto w-full max-w-5xl px-4 pb-32 pt-4 md:pb-10"
+        className="relative z-10 mx-auto w-full max-w-3xl px-4 pb-32 pt-4 md:pb-12"
       >
         <InstallBanner />
         <NearbyNotice />
@@ -127,11 +127,6 @@ export default function App() {
         <div key={tab} className="fade-in mt-3">
           {tab === "send" ? <SendView /> : <ReceiveView />}
         </div>
-
-        <footer className="mt-8 flex flex-wrap items-center justify-between gap-2 border-t border-white/6 px-1 pt-4 text-[11px] text-muted/75">
-          <span>不经过服务器 · 端到端 SHA-256 核对 · 本地离线 PWA</span>
-          <span>无声超声波 18.5–20 kHz (≤4 KB) · Base45 喷泉光码 (≤4 MB)</span>
-        </footer>
       </main>
 
       <Toasts />

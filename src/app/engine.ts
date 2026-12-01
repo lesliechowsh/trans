@@ -3,8 +3,9 @@
  *
  * Coordinates:
  *  - Payload pipeline (`packPayload`, `unpackPayload`, `inspectEnvelope`, `adviseTransport`)
- *  - Truly-inaudible ultrasonic TX/RX (`acoustic.worker.ts`, `MicCapture`, `SoundPlayer`, `CompactFountainAssembler`)
- *  - High-speed visual optical TX/RX (`OpticalTransmitter`, `OpticalScanner`, `camera`, `WakeLockManager`, `FountainAssembler`)
+ *  - Zero-stall ultrasonic TX/RX (`acoustic.worker.ts`, `MicCapture`, `SoundPlayer`,
+ *    compact-text fast-path + self-contained chunk/XOR reassembly + silent background diagnosis)
+ *  - High-speed optical QR TX/RX (`OpticalTransmitter`, `OpticalScanner`, `camera`, `WakeLockManager`, `FountainAssembler`)
  *  - Self-test loopbacks (`runAcousticLoopback`, `runOpticalLoopback`)
  */
 
@@ -14,13 +15,16 @@ import readerWasmUrl from "zxing-wasm/reader/zxing_reader.wasm?url";
 import imageCompression from "../vendor/browser-image-compression.js";
 import {
   ACOUSTIC_PROFILES,
+  AcousticChunkAssembler,
+  COMPACT_TEXT_MAX_BYTES,
+  COMPACT_TEXT_SHORT_MAX,
+  DEFAULT_ACOUSTIC_PROFILE,
   SHORT_FRAME_BYTES,
-  SHORT_MAX_PAYLOAD,
   STD_FRAME_BYTES,
-  STD_SINGLE_MAX_PAYLOAD,
   UltrasonicReceiver,
   UltrasonicTransmitter,
   clampSafeVolume,
+  encodeAcousticChunks,
   estimateDurationSec,
   measureAudibleLeakageDb,
   type AcousticFrameInput,
@@ -31,7 +35,6 @@ import {
   FOUNTAIN_MTU,
   FountainAssembler,
   FountainMessage,
-  createCompactDroplets,
   ensureRaptorQ,
 } from "../core/fountain";
 import {
@@ -49,21 +52,22 @@ import {
   detectTextSubkind,
   inspectEnvelope,
   packPayload,
+  safeInflate,
+  smartCompress,
   unpackPayload,
   type PackInput,
   type PackedPayload,
 } from "../core/pipeline";
+import { sha256Hex, utf8Decode, utf8Encode } from "../core/protocol/codec";
 import type { DecodedPayload, PayloadKind, TextSubkind, TransportAdvice } from "../core/protocol/types";
 import { MicCapture } from "../audio/capture";
 import {
   SoundPlayer,
   getPlaybackSampleRate,
-  playCalibrationPulse,
   primeAudio as primeAudioContext,
 } from "../audio/player";
 import {
   diagnoseUltrasonicHardware,
-  type HardwareDiagnosis,
   type UltrasonicSpectrumSnapshot,
 } from "../audio/spectrum";
 import {
@@ -72,9 +76,7 @@ import {
   WakeLockManager,
   listVideoDevices,
   openCamera,
-  renderStaticQr,
   setTorch,
-  setZoom,
   stopCamera,
   switchCamera,
   type CameraSession,
@@ -84,14 +86,12 @@ import type {
   AcousticWorkerResponse,
 } from "../workers/acoustic.worker";
 import type {
-  AcousticProfileId,
   AcousticReceiveController,
   AcousticReceiveHandlers,
   AcousticSendController,
   AcousticTxProgress,
   CompressResult,
   LoopbackReport,
-  OpticalDensityId,
   OpticalReceiveController,
   OpticalReceiveHandlers,
   OpticalSendController,
@@ -190,14 +190,6 @@ export function primeAudio(): void {
   primeAudioContext();
 }
 
-/** Play a click-free high-frequency calibration pulse for silent-floor check. */
-export async function playSilentCalibration(
-  frequencyHz: number,
-  durationSec = 0.6,
-): Promise<{ ok: boolean; reason?: string }> {
-  return playCalibrationPulse(frequencyHz, durationSec);
-}
-
 /** Lightweight transport recommendation preview for live composer feedback. */
 export function previewTransportAdvice(bytes: number, kind: PayloadKind): TransportAdvice {
   return adviseTransport(Math.max(0, bytes), kind);
@@ -218,7 +210,7 @@ export async function preparePayload(
   }
   const packed = await packPayload(input, options);
   if (packed.bytes.length > MAX_MESSAGE_BYTES) {
-    throw new Error(`打包后大小 ${Math.round(packed.bytes.length / 1024)} KiB，超过 4 MiB 上限。`);
+    throw new Error(`内容大小 ${Math.round(packed.bytes.length / 1024)} KB，超过 4 MB 上限。`);
   }
   const textPreview = input.kind === "text" ? input.text : undefined;
   return registerPayload(packed, textPreview);
@@ -277,28 +269,29 @@ export async function unpackIncomingEnvelope(
     return { ok: true, payload, subkind };
   } catch (error: unknown) {
     if (error instanceof WrongPassphraseError) {
-      return { ok: false, wrongPassphrase: true, message: "口令不正确，请重新输入。" };
+      return { ok: false, wrongPassphrase: true, message: "密码不正确，请重新输入。" };
     }
     if (error instanceof PassphraseRequiredError) {
-      return { ok: false, wrongPassphrase: true, message: "此消息已加密，请输入口令解锁。" };
+      return { ok: false, wrongPassphrase: true, message: "此消息已加密，请输入密码解锁。" };
     }
     const message = error instanceof Error ? error.message : String(error);
-    return { ok: false, wrongPassphrase: false, message: `解包校验失败：${message}` };
+    return { ok: false, wrongPassphrase: false, message: `校验失败：${message}` };
   }
 }
 
 /* ------------------------------------------------------------------ *
- * Ultrasonic TX (off-main-thread ggwave worker -> SoundPlayer)
+ * Silent Sound TX (off-main-thread acoustic worker -> SoundPlayer)
  * ------------------------------------------------------------------ */
 
 export interface StartAcousticSendOptions {
-  readonly profile: AcousticProfileId;
-  readonly volume: number;
-  readonly loop: boolean;
   readonly onProgress?: (progress: AcousticTxProgress) => void;
   readonly onEnded?: () => void;
   readonly onError?: (message: string) => void;
 }
+
+const COMPACT_TEXT_REPEATS = 8;
+const COMPACT_TEXT_GAP_SEC = 0.4;
+const CHUNK_GAP_SEC = 0.25;
 
 function encodeFrameInWorker(
   worker: Worker,
@@ -319,7 +312,7 @@ function encodeFrameInWorker(
     };
     const onError = (event: ErrorEvent) => {
       cleanup();
-      reject(new Error(event.message || "超声波编码线程异常"));
+      reject(new Error(event.message || "声音发送初始化失败"));
     };
     const cleanup = () => {
       worker.removeEventListener("message", onMessage);
@@ -338,29 +331,52 @@ function encodeFrameInWorker(
 
 export async function startAcousticSend(
   prepared: PreparedSendPayload,
-  options: StartAcousticSendOptions,
+  options: StartAcousticSendOptions = {},
 ): Promise<AcousticSendController> {
   const packed = lookupPayload(prepared);
-  if (packed.bytes.length > ACOUSTIC_HARD_CAP_BYTES) {
-    throw new Error(
-      `内容打包后 ${Math.round(packed.bytes.length / 1024 * 10) / 10} KB，超过无声声波 4 KB 上限，请切换为「光码」发送。`,
-    );
-  }
-
-  const profileSpec = ACOUSTIC_PROFILES[options.profile];
-  const safeVolume = clampSafeVolume(options.volume, profileSpec.defaultVolume);
+  const profileId = DEFAULT_ACOUSTIC_PROFILE;
+  const profileSpec = ACOUSTIC_PROFILES[profileId];
+  const safeVolume = clampSafeVolume(profileSpec.defaultVolume, profileSpec.defaultVolume);
   const sampleRate = getPlaybackSampleRate();
-  const singleFrame = packed.bytes.length <= STD_SINGLE_MAX_PAYLOAD;
 
   const frameInputs: AcousticFrameInput[] = [];
-  if (singleFrame) {
-    frameInputs.push({ kind: "single", payload: packed.bytes });
-  } else {
-    await ensureRaptorQ();
-    const batch = await createCompactDroplets(packed.bytes, { mtu: 64 });
-    for (const droplet of batch.droplets) {
-      frameInputs.push({ kind: "fountain", payload: droplet });
+  let singleFrame = false;
+  let frameBytes: typeof SHORT_FRAME_BYTES | typeof STD_FRAME_BYTES = STD_FRAME_BYTES;
+
+  // Ultra-compact zero-fragmentation fast-path for plain unencrypted short text.
+  const canUseCompactText =
+    packed.metadata.kind === "text" &&
+    !packed.metadata.encrypted &&
+    !packed.metadata.name &&
+    prepared.textPreview !== undefined &&
+    prepared.textPreview.length > 0;
+
+  if (canUseCompactText) {
+    const rawBytes = utf8Encode(prepared.textPreview!);
+    const compressed = smartCompress(rawBytes, { mime: "text/plain" });
+    if (compressed.data.length >= 1 && compressed.data.length <= COMPACT_TEXT_MAX_BYTES) {
+      frameInputs.push({
+        kind: "compact-text",
+        payload: compressed.data,
+        compressed: compressed.compression === "deflate",
+      });
+      singleFrame = true;
+      frameBytes =
+        compressed.data.length <= COMPACT_TEXT_SHORT_MAX ? SHORT_FRAME_BYTES : STD_FRAME_BYTES;
     }
+  }
+
+  // Zero-fragmentation self-contained 64 B chunk + XOR parity schedule for longer/encrypted payloads.
+  if (frameInputs.length === 0) {
+    if (packed.bytes.length > ACOUSTIC_HARD_CAP_BYTES) {
+      throw new Error("内容较大，请切换为「扫码传」发送。");
+    }
+    const chunks = encodeAcousticChunks(packed.bytes);
+    for (const chunk of chunks) {
+      frameInputs.push({ kind: "chunk", payload: chunk });
+    }
+    singleFrame = chunks.length === 1;
+    frameBytes = STD_FRAME_BYTES;
   }
 
   let worker: Worker;
@@ -370,7 +386,7 @@ export async function startAcousticSend(
     });
   } catch (error: unknown) {
     throw new Error(
-      `无法启动超声波编码线程：${error instanceof Error ? error.message : String(error)}`,
+      `声音发送初始化失败：${error instanceof Error ? error.message : String(error)}`,
     );
   }
 
@@ -382,7 +398,7 @@ export async function startAcousticSend(
         worker,
         {
           sampleRate,
-          profile: options.profile,
+          profile: profileId,
           volume: safeVolume,
           input: frameInputs[i]!,
           repeats: 1,
@@ -396,15 +412,13 @@ export async function startAcousticSend(
     worker.terminate();
   }
 
-  const frameBytes =
-    singleFrame && packed.bytes.length <= SHORT_MAX_PAYLOAD ? SHORT_FRAME_BYTES : STD_FRAME_BYTES;
-  const repeats = singleFrame ? (options.loop ? undefined : 2) : undefined;
-  const loop = singleFrame ? options.loop : true;
-  const gapSec = singleFrame ? 0.3 : 0.25;
+  const repeats = singleFrame ? COMPACT_TEXT_REPEATS : undefined;
+  const loop = !singleFrame;
+  const gapSec = singleFrame ? COMPACT_TEXT_GAP_SEC : CHUNK_GAP_SEC;
   const estimatedSec = estimateDurationSec(
     profileSpec,
     frameBytes,
-    singleFrame ? (repeats ?? 1) : frameInputs.length,
+    singleFrame ? 1 : frameInputs.length,
     gapSec,
   );
 
@@ -432,7 +446,6 @@ export async function startAcousticSend(
         totalCycles: repeats ?? null,
         elapsedSec: p.elapsedSec,
         estimatedSec,
-        profile: options.profile,
         singleFrame,
       });
     },
@@ -464,21 +477,22 @@ export async function startAcousticSend(
 }
 
 /* ------------------------------------------------------------------ *
- * Ultrasonic RX (MicCapture -> acoustic.worker.ts -> CompactFountainAssembler)
+ * Silent Sound RX (MicCapture -> acoustic.worker.ts -> Chunk/CompactText)
  * ------------------------------------------------------------------ */
 
 export interface StartReceiveOptions {
   readonly signal?: AbortSignal;
 }
 
+const COMPACT_DEDUPE_WINDOW_MS = 15_000;
+const BG_DIAGNOSIS_SNAPSHOTS = 16;
+const MIC_FALLBACK_HINT = "当前环境噪音较大或设备麦克风受限，建议直接用「扫码接收」";
+
 export async function startAcousticReceive(
   handlers: AcousticReceiveHandlers = {},
   options: StartReceiveOptions = {},
 ): Promise<AcousticReceiveController> {
   const { signal } = options;
-  if (signal?.aborted) throw abortError();
-
-  await ensureRaptorQ();
   if (signal?.aborted) throw abortError();
 
   let worker: Worker;
@@ -488,18 +502,32 @@ export async function startAcousticReceive(
     });
   } catch (error: unknown) {
     throw new Error(
-      `无法启动超声波解码线程：${error instanceof Error ? error.message : String(error)}`,
+      `声音接收初始化失败：${error instanceof Error ? error.message : String(error)}`,
     );
   }
 
-  const assembler = new CompactFountainAssembler();
+  const chunkAssembler = new AcousticChunkAssembler();
+  const fountainAssembler = new CompactFountainAssembler();
   let framesSeen = 0;
   let framesDecoded = 0;
   let framesFailed = 0;
   let stopped = false;
+  let lastCompactText: { sha256: string; lastAt: number } | null = null;
+
+  const bgSnapshots: UltrasonicSpectrumSnapshot[] = [];
+  let bgDiagnosed = false;
+  let hintShown = false;
 
   const emitStats = () => {
     handlers.onStats?.({ framesSeen, framesDecoded, framesFailed });
+  };
+
+  const clearHintOnSuccess = () => {
+    bgDiagnosed = true;
+    if (hintShown) {
+      hintShown = false;
+      handlers.onHardwareHint?.(null);
+    }
   };
 
   worker.onmessage = (event: MessageEvent<AcousticWorkerResponse>) => {
@@ -510,26 +538,93 @@ export async function startAcousticReceive(
     if (data.type === "rx-frame") {
       framesSeen += 1;
       const frame = data.frame;
+
+      if (frame.kind === "compact-text") {
+        try {
+          const raw = frame.compressed ? safeInflate(frame.payload) : frame.payload;
+          const text = utf8Decode(raw);
+          const digest = sha256Hex(raw);
+          const now = Date.now();
+          framesDecoded += 1;
+          clearHintOnSuccess();
+          emitStats();
+
+          if (
+            lastCompactText &&
+            lastCompactText.sha256 === digest &&
+            now - lastCompactText.lastAt < COMPACT_DEDUPE_WINDOW_MS
+          ) {
+            lastCompactText = { sha256: digest, lastAt: now };
+            return;
+          }
+          lastCompactText = { sha256: digest, lastAt: now };
+
+          const payload: DecodedPayload = {
+            metadata: {
+              kind: "text",
+              mime: "text/plain",
+              createdAt: now,
+              originalBytes: raw.byteLength,
+              compressedBytes: frame.payload.byteLength,
+              compression: frame.compressed ? "deflate" : "none",
+              encrypted: false,
+            },
+            data: raw,
+            sha256: digest,
+            text,
+          };
+          handlers.onPayload?.(payload, nextLocalMsgId());
+        } catch {
+          framesFailed += 1;
+          emitStats();
+        }
+        return;
+      }
+
+      if (frame.kind === "chunk") {
+        const res = chunkAssembler.ingest(frame.payload);
+        if (!res) {
+          framesFailed += 1;
+          emitStats();
+          return;
+        }
+        framesDecoded += 1;
+        clearHintOnSuccess();
+        emitStats();
+        if (res.kind === "complete") {
+          handlers.onEnvelope?.(res.data, res.msgId);
+        } else {
+          handlers.onProgress?.({
+            msgId: res.msgId,
+            received: res.received,
+            required: res.total,
+          });
+        }
+        return;
+      }
+
       if (frame.kind === "single") {
         framesDecoded += 1;
+        clearHintOnSuccess();
         emitStats();
         handlers.onEnvelope?.(frame.payload, nextLocalMsgId());
         return;
       }
 
-      const res = assembler.ingest(frame.payload);
+      const res = fountainAssembler.ingest(frame.payload);
       if (res.kind === "complete") {
         framesDecoded += 1;
+        clearHintOnSuccess();
         emitStats();
         handlers.onEnvelope?.(res.data, res.msgId);
       } else if (res.kind === "progress") {
         framesDecoded += 1;
+        clearHintOnSuccess();
         emitStats();
         handlers.onProgress?.({
           msgId: res.msgId,
           received: res.received,
           required: res.required,
-          transferLength: res.transferLength,
         });
       } else if (res.kind === "error") {
         framesFailed += 1;
@@ -539,18 +634,18 @@ export async function startAcousticReceive(
     }
 
     if (data.type === "error") {
-      handlers.onError?.(`超声波解码异常：${data.message}`);
+      handlers.onError?.(`声音接收异常：${data.message}`);
     }
   };
 
   worker.onerror = (event: ErrorEvent) => {
     if (stopped) return;
-    handlers.onError?.(`超声波解码线程异常：${event.message || "未知错误"}`);
+    handlers.onError?.(`声音接收异常：${event.message || "未知错误"}`);
   };
 
   let workerInitialized = false;
   const capture = new MicCapture({
-    spectrumIntervalMs: 70,
+    spectrumIntervalMs: 180,
     onSamples: (samples, sampleRate) => {
       if (stopped) return;
       if (!workerInitialized) {
@@ -572,7 +667,21 @@ export async function startAcousticReceive(
       if (!stopped) handlers.onLevel?.(level);
     },
     onSpectrum: (snapshot) => {
-      if (!stopped) handlers.onSpectrum?.(snapshot);
+      if (stopped || bgDiagnosed || framesDecoded > 0) return;
+      bgSnapshots.push(snapshot);
+      if (bgSnapshots.length >= BG_DIAGNOSIS_SNAPSHOTS) {
+        bgDiagnosed = true;
+        const diagnosis = diagnoseUltrasonicHardware(bgSnapshots, capture.sampleRate);
+        bgSnapshots.length = 0;
+        if (
+          diagnosis.status === "high-freq-filtered" ||
+          diagnosis.status === "low-sample-rate" ||
+          diagnosis.status === "silent-mic"
+        ) {
+          hintShown = true;
+          handlers.onHardwareHint?.(MIC_FALLBACK_HINT);
+        }
+      }
     },
     onError: (error) => {
       if (!stopped) handlers.onError?.(formatMicError(error));
@@ -606,6 +715,7 @@ export async function startAcousticReceive(
     stop: async () => {
       if (stopped) return;
       stopped = true;
+      bgSnapshots.length = 0;
       await capture.stop().catch(() => undefined);
       try {
         const disposeMsg: AcousticWorkerRequest = { type: "dispose-rx" };
@@ -614,39 +724,25 @@ export async function startAcousticReceive(
         /* worker may already be gone */
       }
       worker.terminate();
-      assembler.reset();
-    },
-    runHardwareCheck: async (): Promise<HardwareDiagnosis> => {
-      const snapshots: UltrasonicSpectrumSnapshot[] = [];
-      const sr = capture.sampleRate;
-      const sampleCount = 18;
-      for (let i = 0; i < sampleCount; i++) {
-        if (stopped) break;
-        const snap = capture.getSpectrumSnapshot();
-        if (snap) snapshots.push(snap);
-        await new Promise<void>((resolve) => globalThis.setTimeout(resolve, 110));
-      }
-      return diagnoseUltrasonicHardware(snapshots, sr);
+      chunkAssembler.reset();
+      fountainAssembler.reset();
     },
   };
 }
 
 /* ------------------------------------------------------------------ *
- * Optical TX (uqr + Path2D OpticalTransmitter + WakeLock)
+ * Optical QR TX (uqr + Path2D OpticalTransmitter + WakeLock)
  * ------------------------------------------------------------------ */
 
 export interface StartOpticalSendOptions {
-  readonly density: OpticalDensityId;
-  readonly fps?: number;
   readonly onProgress?: (progress: OpticalTxProgress) => void;
   readonly onError?: (message: string) => void;
 }
 
-async function buildOpticalFrames(
-  packed: PackedPayload,
-  density: OpticalDensityId,
-): Promise<string[]> {
-  const preset = OPTICAL_DENSITIES[density];
+const DEFAULT_OPTICAL_DENSITY = "balanced" as const;
+
+async function buildOpticalFrames(packed: PackedPayload): Promise<string[]> {
+  const preset = OPTICAL_DENSITIES[DEFAULT_OPTICAL_DENSITY];
   if (packed.bytes.length <= preset.singleFrameMaxBytes) {
     return [encodeOpticalText("single", packed.bytes)];
   }
@@ -662,11 +758,11 @@ async function buildOpticalFrames(
 export async function startOpticalSend(
   canvas: HTMLCanvasElement,
   prepared: PreparedSendPayload,
-  options: StartOpticalSendOptions,
+  options: StartOpticalSendOptions = {},
 ): Promise<OpticalSendController> {
   const packed = lookupPayload(prepared);
-  const preset = OPTICAL_DENSITIES[options.density];
-  const frames = await buildOpticalFrames(packed, options.density);
+  const preset = OPTICAL_DENSITIES[DEFAULT_OPTICAL_DENSITY];
+  const frames = await buildOpticalFrames(packed);
 
   const wakeLock = new WakeLockManager();
   void wakeLock.acquire();
@@ -675,8 +771,8 @@ export async function startOpticalSend(
   let stopped = false;
 
   transmitter.start(frames, {
-    density: options.density,
-    fps: options.fps ?? preset.targetFps,
+    density: DEFAULT_OPTICAL_DENSITY,
+    fps: preset.targetFps,
     ecc: preset.ecc,
     border: preset.border,
     onFrame: (ev) => {
@@ -685,11 +781,7 @@ export async function startOpticalSend(
         frameIndex: ev.frameIndex,
         frameCount: ev.frameCount,
         cycle: ev.cycle,
-        fps: ev.fps,
-        actualFps: ev.actualFps,
         staticMode: ev.staticMode,
-        density: ev.density,
-        qrVersion: ev.qrVersion,
       });
     },
     onError: (err) => {
@@ -700,19 +792,6 @@ export async function startOpticalSend(
   });
 
   return {
-    setFps: (fps: number) => transmitter.setFps(fps),
-    switchDensity: async (nextDensity: OpticalDensityId) => {
-      if (stopped) return;
-      const nextPreset = OPTICAL_DENSITIES[nextDensity];
-      const nextFrames = await buildOpticalFrames(packed, nextDensity);
-      if (stopped) return;
-      transmitter.updateFrames(nextFrames, {
-        density: nextDensity,
-        fps: nextPreset.targetFps,
-        ecc: nextPreset.ecc,
-        border: nextPreset.border,
-      });
-    },
     pause: () => transmitter.pause(),
     resume: () => transmitter.resume(),
     stop: () => {
@@ -727,16 +806,8 @@ export async function startOpticalSend(
   };
 }
 
-export function renderQrPlaceholder(canvas: HTMLCanvasElement): void {
-  try {
-    renderStaticQr(canvas, "SONICDROP 2.0", { ecc: "L", border: 4 });
-  } catch {
-    /* Decorative placeholder only. */
-  }
-}
-
 /* ------------------------------------------------------------------ *
- * Optical RX (Camera + OpticalScanner + FountainAssembler + WakeLock)
+ * Optical QR RX (Camera + OpticalScanner + FountainAssembler + WakeLock)
  * ------------------------------------------------------------------ */
 
 export interface StartOpticalReceiveOptions extends StartReceiveOptions {
@@ -794,14 +865,10 @@ export async function startOpticalReceive(
 
   const assembler = new FountainAssembler({ maxMtu: FOUNTAIN_MTU });
   const seenStaticFrames = new Set<string>();
-  const msgStartTimes = new Map<number, { startedAt: number; bytesPerSymbol: number; totalBytes: number }>();
 
   let latestMsgId = 0;
   let latestReceived = 0;
   let latestRequired = 0;
-  let latestTotalBytes = 0;
-  let latestBytesPerSec = 0;
-  let latestEtaSec = 0;
   let stopped = false;
 
   const scanner = new OpticalScanner(video, {
@@ -820,7 +887,6 @@ export async function startOpticalReceive(
         }
         latestReceived = 1;
         latestRequired = 1;
-        latestTotalBytes = frame.payload.length;
         handlers.onEnvelope?.(frame.payload, nextLocalMsgId());
         return;
       }
@@ -836,35 +902,16 @@ export async function startOpticalReceive(
       if (ingestEvent.kind === "manifest") {
         const m = ingestEvent.manifest;
         latestMsgId = m.msgId;
-        latestTotalBytes = m.size;
         latestRequired = m.fountain?.sourceSymbols ?? Math.max(1, m.chunks);
-        if (!msgStartTimes.has(m.msgId)) {
-          msgStartTimes.set(m.msgId, {
-            startedAt: performance.now(),
-            bytesPerSymbol: m.fountain?.mtu ?? 640,
-            totalBytes: m.size,
-          });
-        }
       } else if (ingestEvent.kind === "progress") {
         latestMsgId = ingestEvent.msgId;
         latestReceived = ingestEvent.received;
         if (ingestEvent.total > 0) latestRequired = ingestEvent.total;
-        const tracker = msgStartTimes.get(ingestEvent.msgId);
-        if (tracker) {
-          const elapsedSec = Math.max(0.15, (performance.now() - tracker.startedAt) / 1000);
-          const gotBytes = Math.min(tracker.totalBytes, ingestEvent.received * tracker.bytesPerSymbol);
-          latestBytesPerSec = Math.round(gotBytes / elapsedSec);
-          const remainingBytes = Math.max(0, tracker.totalBytes - gotBytes);
-          latestEtaSec = latestBytesPerSec > 0 ? Number((remainingBytes / latestBytesPerSec).toFixed(1)) : 0;
-        }
       } else if (ingestEvent.kind === "complete") {
         const m = ingestEvent.message.manifest;
         latestMsgId = m.msgId;
         latestReceived = latestRequired || 1;
         latestRequired = latestRequired || 1;
-        latestTotalBytes = m.size;
-        latestEtaSec = 0;
-        msgStartTimes.delete(m.msgId);
         handlers.onEnvelope?.(ingestEvent.message.data, m.msgId);
       }
     },
@@ -874,12 +921,6 @@ export async function startOpticalReceive(
         msgId: latestMsgId,
         received: latestReceived,
         required: latestRequired,
-        totalBytes: latestTotalBytes,
-        bytesPerSec: latestBytesPerSec,
-        fps: telemetry.fps,
-        decodeMs: telemetry.decodeMs,
-        engine: telemetry.engine,
-        etaSec: latestEtaSec,
         position: telemetry.position,
         videoWidth: video.videoWidth,
         videoHeight: video.videoHeight,
@@ -901,7 +942,7 @@ export async function startOpticalReceive(
     },
   });
 
-  const engine = await scanner.start();
+  await scanner.start();
 
   return {
     get capabilities() {
@@ -909,9 +950,6 @@ export async function startOpticalReceive(
     },
     get activeDeviceId() {
       return session.deviceId;
-    },
-    get engine() {
-      return engine;
     },
     listCameras: () => listVideoDevices(),
     switchCamera: async (deviceId: string) => {
@@ -926,7 +964,6 @@ export async function startOpticalReceive(
       return session.capabilities;
     },
     setTorch: (enabled: boolean) => setTorch(session.track, enabled),
-    setZoom: (zoom: number) => setZoom(session.track, zoom),
     stop: async () => {
       if (stopped) return;
       stopped = true;
@@ -949,94 +986,46 @@ export async function startOpticalReceive(
 
 export async function runAcousticLoopback(): Promise<LoopbackReport> {
   const startedAt = performance.now();
-  // 6 B text without `name` packs into an 87 B v3 SD3 envelope (<= 89 B
-  // STD_SINGLE_MAX_PAYLOAD -> 1 crisp 96 B ultrasonic frame for fast E2E).
-  // Both single-frame and Tier-2 compact fountain paths are supported below.
   const sampleText = "SD-OK!";
-  let packetsSent = 1;
-  try {
-    const packed = await packPayload({ kind: "text", text: sampleText });
-    await yieldToBrowser();
+  const rawBytes = utf8Encode(sampleText);
+  const expectedSha256 = sha256Hex(rawBytes);
+  const packetsSent = 1;
 
-    const frameInputs: AcousticFrameInput[] = [];
-    const singleFrame = packed.bytes.length <= STD_SINGLE_MAX_PAYLOAD;
-    if (singleFrame) {
-      frameInputs.push({ kind: "single", payload: packed.bytes });
-    } else {
-      await ensureRaptorQ();
-      const batch = await createCompactDroplets(packed.bytes, { mtu: 64, repairSymbols: 0 });
-      for (const droplet of batch.droplets) {
-        frameInputs.push({ kind: "fountain", payload: droplet });
-      }
-    }
-    packetsSent = frameInputs.length;
+  try {
+    await yieldToBrowser();
+    const profileId = DEFAULT_ACOUSTIC_PROFILE;
+    const profileSpec = ACOUSTIC_PROFILES[profileId];
 
     const tx = await UltrasonicTransmitter.create({ sampleRate: 48_000 });
-    const pcmFrames: Float32Array[] = [];
-    let worstLeakageDbc = -Infinity;
+    await yieldToBrowser();
 
-    for (const input of frameInputs) {
-      await yieldToBrowser();
-      const pcm = tx.encodeFrame(input, { profile: "ultra-silent", volume: 18 });
-      const leakage = measureAudibleLeakageDb(pcm, 48_000, 17_500);
-      if (leakage.leakageDbc > worstLeakageDbc) {
-        worstLeakageDbc = leakage.leakageDbc;
-      }
-      pcmFrames.push(pcm);
-    }
+    const pcm = tx.encodeFrame(
+      { kind: "compact-text", payload: rawBytes, compressed: false },
+      { profile: profileId, volume: profileSpec.defaultVolume },
+    );
+    const leakage = measureAudibleLeakageDb(pcm, 48_000, 17_500);
+    const worstLeakageDbc = leakage.leakageDbc;
 
     const rx = await UltrasonicReceiver.create({
       sampleRate: 48_000,
-      profiles: ["ultra-silent"],
+      profiles: [profileId],
     });
     const decodedFrames: DecodedAcousticFrame[] = [];
-    const gap = new Float32Array(Math.round(48_000 * 0.25));
     try {
       const chunkSize = 4096;
-      const feedAll = (buf: Float32Array) => {
-        for (let offset = 0; offset < buf.length; offset += chunkSize) {
-          const end = Math.min(buf.length, offset + chunkSize);
-          decodedFrames.push(...rx.feed(buf.subarray(offset, end)));
-        }
-      };
-      for (let i = 0; i < pcmFrames.length; i++) {
-        await yieldToBrowser();
-        feedAll(pcmFrames[i]!);
-        if (i + 1 < pcmFrames.length) feedAll(gap);
+      for (let offset = 0; offset < pcm.length; offset += chunkSize) {
+        const end = Math.min(pcm.length, offset + chunkSize);
+        decodedFrames.push(...rx.feed(pcm.subarray(offset, end)));
       }
       decodedFrames.push(...rx.flush());
     } finally {
       rx.dispose();
     }
 
-    let recoveredEnvelope: Uint8Array | null = null;
-    let packetsDecoded = 0;
+    const hit = decodedFrames.find((f) => f.kind === "compact-text");
+    const packetsDecoded = hit ? 1 : 0;
 
-    if (singleFrame) {
-      const hit = decodedFrames.find((f) => f.kind === "single");
-      if (hit) {
-        packetsDecoded = 1;
-        recoveredEnvelope = hit.payload;
-      }
-    } else {
-      const assembler = new CompactFountainAssembler();
-      try {
-        for (const frame of decodedFrames) {
-          if (frame.kind !== "fountain") continue;
-          const ev = assembler.ingest(frame.payload);
-          if (ev.kind === "progress") {
-            packetsDecoded += 1;
-          } else if (ev.kind === "complete") {
-            packetsDecoded += 1;
-            recoveredEnvelope = ev.data;
-          }
-        }
-      } finally {
-        assembler.reset();
-      }
-    }
-
-    if (!recoveredEnvelope) {
+    if (!hit) {
       return {
         pass: false,
         transport: "acoustic",
@@ -1045,28 +1034,29 @@ export async function runAcousticLoopback(): Promise<LoopbackReport> {
         bytes: 0,
         durationMs: Math.round(performance.now() - startedAt),
         leakageDbc: Number(worstLeakageDbc.toFixed(1)),
-        detail: `仅解出 ${packetsDecoded}/${packetsSent} 帧，未能重组完整超声波消息。`,
+        detail: "未能解码自检信号，请重试。",
       };
     }
 
-    const unpacked = await unpackPayload(recoveredEnvelope);
-    const matchesText = unpacked.text === sampleText && unpacked.sha256 === packed.sha256;
-    const allDecoded = packetsDecoded === packetsSent;
+    const recoveredRaw = hit.compressed ? safeInflate(hit.payload) : hit.payload;
+    const recoveredText = utf8Decode(recoveredRaw);
+    const recoveredSha256 = sha256Hex(recoveredRaw);
+    const matchesText = recoveredText === sampleText && recoveredSha256 === expectedSha256;
     const isSilent = worstLeakageDbc <= -70;
-    const pass = matchesText && allDecoded && isSilent;
+    const pass = matchesText && isSilent;
 
     return {
       pass,
       transport: "acoustic",
       packetsSent,
       packetsDecoded,
-      bytes: unpacked.data.byteLength,
+      bytes: recoveredRaw.byteLength,
       durationMs: Math.round(performance.now() - startedAt),
-      sha256: unpacked.sha256,
+      sha256: recoveredSha256,
       leakageDbc: Number(worstLeakageDbc.toFixed(1)),
       detail: pass
-        ? `19.0 kHz 无声回环通过 · 17.5 kHz 以下泄漏 ${worstLeakageDbc.toFixed(1)} dBc · SHA-256 一致`
-        : `回环校验异常（解码=${packetsDecoded}/${packetsSent}，文本一致=${String(matchesText)}，泄漏=${worstLeakageDbc.toFixed(1)} dBc）`,
+        ? "声音通道自检通过 · 静音与校验正常"
+        : `声音自检异常（内容一致=${String(matchesText)}，静音达标=${String(isSilent)}）`,
     };
   } catch (error: unknown) {
     return {
@@ -1076,7 +1066,7 @@ export async function runAcousticLoopback(): Promise<LoopbackReport> {
       packetsDecoded: 0,
       bytes: 0,
       durationMs: Math.round(performance.now() - startedAt),
-      detail: `无声回环失败：${error instanceof Error ? error.message : String(error)}`,
+      detail: `声音自检失败：${error instanceof Error ? error.message : String(error)}`,
     };
   }
 }
@@ -1085,14 +1075,15 @@ export async function runOpticalLoopback(): Promise<LoopbackReport> {
   const startedAt = performance.now();
   const sampleText =
     "SonicDrop 2.0 Optical Loopback Self-Test\n" +
-    "Base45 Alphanumeric + uqr + zxing-wasm + RaptorQ RFC 6330\n".repeat(28);
+    "Balanced optical verification sample payload.\n".repeat(28);
   try {
     await ensureRaptorQ();
     await ensureBrowserZXing();
 
     const packed = await packPayload({ kind: "text", text: sampleText, name: "optical-test.txt" });
+    const preset = OPTICAL_DENSITIES[DEFAULT_OPTICAL_DENSITY];
     const message = await FountainMessage.fromEnvelope(packed.bytes, {
-      mtu: OPTICAL_DENSITIES.balanced.mtu,
+      mtu: preset.mtu,
       kind: "text",
       name: "optical-test.txt",
     });
@@ -1106,8 +1097,8 @@ export async function runOpticalLoopback(): Promise<LoopbackReport> {
       await yieldToBrowser();
       const qrText = encodeOpticalText("fountain", pkt);
       const matrix = generateQrMatrix(qrText, {
-        ecc: OPTICAL_DENSITIES.balanced.ecc,
-        border: OPTICAL_DENSITIES.balanced.border,
+        ecc: preset.ecc,
+        border: preset.border,
       });
       const rgba = renderQrMatrixToRgba(matrix, 4);
       const results = await readBarcodes(
@@ -1146,7 +1137,7 @@ export async function runOpticalLoopback(): Promise<LoopbackReport> {
         packetsDecoded,
         bytes: 0,
         durationMs: Math.round(performance.now() - startedAt),
-        detail: `仅解码 ${packetsDecoded}/${packets.length} 帧，未能重组完整消息。`,
+        detail: `仅识别 ${packetsDecoded}/${packets.length} 帧，未能重组完整消息。`,
       };
     }
 
@@ -1162,8 +1153,8 @@ export async function runOpticalLoopback(): Promise<LoopbackReport> {
       durationMs: Math.round(performance.now() - startedAt),
       sha256: unpacked.sha256,
       detail: pass
-        ? `${packetsDecoded}/${packets.length} 帧 Base45 光码经 ZXing WASM 解码并重组，SHA-256 一致`
-        : "光码重组后 SHA-256 校验不一致。",
+        ? `扫码通道自检通过（${packetsDecoded}/${packets.length} 帧校验一致）`
+        : "扫码重组后校验不一致。",
     };
   } catch (error: unknown) {
     return {
@@ -1173,7 +1164,7 @@ export async function runOpticalLoopback(): Promise<LoopbackReport> {
       packetsDecoded: 0,
       bytes: 0,
       durationMs: Math.round(performance.now() - startedAt),
-      detail: `光码回环失败：${error instanceof Error ? error.message : String(error)}`,
+      detail: `扫码自检失败：${error instanceof Error ? error.message : String(error)}`,
     };
   }
 }

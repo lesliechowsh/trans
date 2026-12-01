@@ -155,7 +155,7 @@ describe("acoustic/modem", () => {
     const burst = tx.encodeBurst({ kind: "single", payload: new Uint8Array([1, 2, 3]) }, 2, 0.25);
     expect(burst.length).toBeGreaterThan(4096 * 2);
 
-    const freqIdx = calls.indexOf("txFreq:405");
+    const freqIdx = calls.indexOf("txFreq:396");
     const initIdx = calls.findIndex((c) => c.startsWith("init:32:mode="));
     expect(freqIdx).toBeGreaterThanOrEqual(0);
     expect(initIdx).toBeGreaterThan(freqIdx);
@@ -293,6 +293,7 @@ describe("acoustic/modem", () => {
         sampleRate: sr,
         profiles: ["ultra-silent"],
         frameSizes: [SHORT_FRAME_BYTES],
+        rxFilter: sr === 48_000,
       });
       try {
         const payload = new Uint8Array([0x00, 0x53, 0x7f, 0x80, 0xfe, 0xff, 0x42]);

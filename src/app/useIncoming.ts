@@ -1,29 +1,28 @@
 /**
- * Unified incoming envelope & progress ingestion for both Ultrasonic and Optical receivers.
+ * Unified incoming payload & progress ingestion for Sound and QR receivers.
  *
  * Handles:
  *  - Multi-frame receiving progress cards
- *  - Encrypted v3 envelopes (`needsPassphrase` -> inline unlock card)
- *  - Plaintext v3 envelopes -> SHA-256 verified unpack + history persistence
+ *  - Encrypted envelopes (`needsPassphrase` -> inline password unlock card)
+ *  - Verified plaintext envelopes & compact text frames -> display + local history
  *  - Opt-in clipboard auto-copy (strictly off by default)
  */
 
 import * as engine from "./engine";
 import { useAppStore } from "./store";
-import type { ReceivedItem, TransportKind } from "./types";
+import type { DecodedPayload, ReceivedItem, TextSubkind, TransportKind } from "./types";
 import { bytesToBlob, randomId } from "./util";
 
 function incomingId(transport: TransportKind, msgId: number): string {
   return `rx-${transport}-${msgId}`;
 }
 
-/** Record live droplet reception progress for multi-frame transfers. */
+/** Record live multi-frame reception progress. */
 export function acceptIncomingProgress(
   transport: TransportKind,
   msgId: number,
   received: number,
   required: number,
-  totalBytes = 0,
 ): void {
   const store = useAppStore.getState();
   const id = incomingId(transport, msgId);
@@ -37,7 +36,6 @@ export function acceptIncomingProgress(
     store.patchIncoming(id, {
       received: Math.max(existing.received, received),
       total: required > 0 ? required : existing.total,
-      size: totalBytes > 0 ? totalBytes : existing.size,
       status: "receiving",
     });
     return;
@@ -48,12 +46,9 @@ export function acceptIncomingProgress(
     msgId,
     transport,
     kind: "file",
-    name: transport === "acoustic" ? `无声消息 #${msgId}` : `光码消息 #${msgId}`,
+    name: transport === "acoustic" ? "正在接收声音消息…" : "正在接收二维码消息…",
     mime: "application/octet-stream",
-    size: totalBytes,
-    originalBytes: totalBytes,
-    compressedBytes: totalBytes,
-    compression: "none",
+    size: 0,
     encrypted: false,
     locked: false,
     total: required,
@@ -63,28 +58,22 @@ export function acceptIncomingProgress(
   });
 }
 
-async function finalizeUnlockedPayload(
+async function surfaceDecodedPayload(
   id: string,
   msgId: number,
   transport: TransportKind,
-  envelopeBytes: Uint8Array,
-  passphrase?: string,
-): Promise<{ ok: true } | { ok: false; wrongPassphrase: boolean; message: string }> {
-  const result = await engine.unpackIncomingEnvelope(envelopeBytes, passphrase);
-  if (!result.ok) {
-    return result;
-  }
-
-  const { payload, subkind } = result;
+  payload: DecodedPayload,
+  subkind?: TextSubkind,
+): Promise<void> {
   const meta = payload.metadata;
   const displayName =
     meta.name ??
     (meta.kind === "text"
-      ? "剪贴板文本"
+      ? "文字内容"
       : meta.kind === "image"
         ? "收到图片"
         : meta.kind === "bundle"
-          ? `多文件打包 (${meta.fileCount ?? payload.files?.length ?? 0} 个文件)`
+          ? `多文件 (${meta.fileCount ?? payload.files?.length ?? 0} 个)`
           : "收到文件");
   const mime = meta.mime ?? (meta.kind === "text" ? "text/plain" : "application/octet-stream");
   const blob = meta.kind === "text" ? undefined : bytesToBlob(payload.data, mime);
@@ -97,9 +86,6 @@ async function finalizeUnlockedPayload(
     name: displayName,
     mime,
     size: meta.originalBytes,
-    originalBytes: meta.originalBytes,
-    compressedBytes: meta.compressedBytes,
-    compression: meta.compression,
     encrypted: meta.encrypted,
     locked: false,
     total: 1,
@@ -142,19 +128,44 @@ async function finalizeUnlockedPayload(
     try {
       await navigator.clipboard?.writeText?.(payload.text);
       store.pushToast("已收到并自动复制到剪贴板", "success");
-      return { ok: true };
+      return;
     } catch {
       /* clipboard permission may require a fresh user gesture */
     }
   }
 
   store.pushToast(`已收到：${displayName}`, "success");
+}
+
+/** Surface an already-decoded payload (e.g. compact acoustic text fast-path). */
+export async function handleDecodedPayload(
+  payload: DecodedPayload,
+  transport: TransportKind,
+  msgId: number,
+): Promise<void> {
+  const id = msgId > 0 ? incomingId(transport, msgId) : randomId(`rx-${transport}`);
+  const subkind = payload.text !== undefined ? engine.classifyText(payload.text) : undefined;
+  await surfaceDecodedPayload(id, msgId, transport, payload, subkind);
+}
+
+async function finalizeEnvelope(
+  id: string,
+  msgId: number,
+  transport: TransportKind,
+  envelopeBytes: Uint8Array,
+  passphrase?: string,
+): Promise<{ ok: true } | { ok: false; wrongPassphrase: boolean; message: string }> {
+  const result = await engine.unpackIncomingEnvelope(envelopeBytes, passphrase);
+  if (!result.ok) {
+    return result;
+  }
+  await surfaceDecodedPayload(id, msgId, transport, result.payload, result.subkind);
   return { ok: true };
 }
 
 /**
- * Ingest a completed v3 binary envelope from either Ultrasonic or Optical RX.
- * Encrypted envelopes land in a locked state for inline passphrase entry.
+ * Ingest a completed v3 binary envelope from either Sound or QR RX.
+ * Password-protected items land in a locked state for inline entry.
  */
 export async function handleCompletedEnvelope(
   envelopeBytes: Uint8Array,
@@ -168,7 +179,7 @@ export async function handleCompletedEnvelope(
   try {
     inspection = engine.inspectIncomingEnvelope(envelopeBytes);
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : "收到损坏的数据包，已忽略。";
+    const message = error instanceof Error ? error.message : "收到损坏的数据，已忽略。";
     store.pushToast(message, "error");
     return;
   }
@@ -178,7 +189,7 @@ export async function handleCompletedEnvelope(
     const displayName =
       metadata.name ??
       (metadata.kind === "text"
-        ? "加密文本"
+        ? "加密文字"
         : metadata.kind === "bundle"
           ? `加密多文件 (${metadata.fileCount ?? 0} 个)`
           : "加密文件");
@@ -191,9 +202,6 @@ export async function handleCompletedEnvelope(
       name: displayName,
       mime: metadata.mime ?? "application/octet-stream",
       size: metadata.originalBytes,
-      originalBytes: metadata.originalBytes,
-      compressedBytes: metadata.compressedBytes,
-      compression: metadata.compression,
       encrypted: true,
       locked: true,
       rawEncrypted: envelopeBytes.slice(),
@@ -204,17 +212,17 @@ export async function handleCompletedEnvelope(
       sha256,
       verified: false,
     });
-    store.pushToast("收到加密内容，请输入口令解锁", "info");
+    store.pushToast("收到加密内容，请输入提取密码", "info");
     return;
   }
 
-  const unpacked = await finalizeUnlockedPayload(id, msgId, transport, envelopeBytes);
+  const unpacked = await finalizeEnvelope(id, msgId, transport, envelopeBytes);
   if (!unpacked.ok) {
     store.pushToast(unpacked.message, "error");
   }
 }
 
-/** Unlock a previously received encrypted incoming item inline. */
+/** Unlock a previously received password-protected item inline. */
 export async function unlockEncryptedItem(
   id: string,
   passphrase: string,
@@ -222,7 +230,7 @@ export async function unlockEncryptedItem(
   const store = useAppStore.getState();
   const item = store.incoming.find((entry) => entry.id === id);
   if (!item || !item.rawEncrypted) {
-    return { ok: false, wrongPassphrase: false, message: "未找到待解锁的加密数据。" };
+    return { ok: false, wrongPassphrase: false, message: "未找到待解锁的内容。" };
   }
-  return finalizeUnlockedPayload(id, item.msgId, item.transport, item.rawEncrypted, passphrase);
+  return finalizeEnvelope(id, item.msgId, item.transport, item.rawEncrypted, passphrase);
 }

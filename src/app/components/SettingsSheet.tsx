@@ -1,6 +1,5 @@
 import { useEffect } from "react";
 import {
-  Activity,
   CheckCircle2,
   Download,
   Loader2,
@@ -10,20 +9,11 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import { ACOUSTIC_PROFILES } from "../../core/acoustic";
-import { OPTICAL_DENSITY_LIST } from "../../core/optical";
 import * as engine from "../engine";
 import { hasInstallPrompt, promptInstall } from "../install";
 import { useAppStore } from "../store";
-import type { AcousticProfileId, LoopbackReport, OpticalDensityId } from "../types";
+import type { LoopbackReport } from "../types";
 import { SettingRow, Switch } from "./ui";
-
-const PROFILE_OPTIONS: ReadonlyArray<{ id: AcousticProfileId; label: string }> = [
-  { id: "ultra-silent", label: `极致无声 (${ACOUSTIC_PROFILES["ultra-silent"].label})` },
-  { id: "high-silent", label: `极高无声 (${ACOUSTIC_PROFILES["high-silent"].label})` },
-  { id: "fast-silent", label: `快速无声 (${ACOUSTIC_PROFILES["fast-silent"].label})` },
-  { id: "robust-silent", label: `稳健无声 (${ACOUSTIC_PROFILES["robust-silent"].label})` },
-];
 
 function LoopbackBadge({
   report,
@@ -45,7 +35,7 @@ function LoopbackBadge({
       {running ? (
         <span className="inline-flex items-center gap-1.5 text-sonic-soft">
           <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-          正在运行端到端回环测试…
+          正在检测…
         </span>
       ) : report ? (
         <div className="space-y-1">
@@ -65,14 +55,13 @@ function LoopbackBadge({
               {report.pass ? "PASS" : "FAIL"}
             </span>
             <span className="text-[11px] tabular text-muted">
-              {report.packetsDecoded}/{report.packetsSent} 帧 · {report.durationMs} ms
-              {report.leakageDbc !== undefined ? ` · ${report.leakageDbc} dBc` : ""}
+              {report.packetsDecoded}/{report.packetsSent} · {report.durationMs} ms
             </span>
           </div>
           <p className="text-[11px] leading-relaxed text-muted">{report.detail}</p>
         </div>
       ) : (
-        <span className="text-muted">尚未运行</span>
+        <span className="text-muted">尚未检测</span>
       )}
     </div>
   );
@@ -122,7 +111,7 @@ export function SettingsSheet() {
       return;
     }
     const outcome = await promptInstall();
-    if (outcome === "accepted") pushToast("已开始安装声传 PWA", "success");
+    if (outcome === "accepted") pushToast("已开始添加到主屏幕", "success");
     useAppStore.getState().setInstallPromptReady(hasInstallPrompt());
   };
 
@@ -135,16 +124,13 @@ export function SettingsSheet() {
         role="dialog"
         aria-modal="true"
         aria-labelledby="settings-dialog-title"
-        className="glass sheet-enter max-h-[88dvh] w-full max-w-lg overflow-y-auto rounded-3xl p-5 scroll-slim"
+        className="glass sheet-enter max-h-[88dvh] w-full max-w-md overflow-y-auto rounded-3xl p-5 scroll-slim"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between gap-3 border-b border-white/8 pb-3">
-          <div>
-            <h2 id="settings-dialog-title" className="text-base font-semibold text-ink">
-              设置与端到端自检
-            </h2>
-            <p className="mt-0.5 text-xs text-muted">SonicDrop 2.0 · 100% 本地离线引擎</p>
-          </div>
+          <h2 id="settings-dialog-title" className="text-base font-semibold text-ink">
+            设置
+          </h2>
           <button
             type="button"
             onClick={() => setOpen(false)}
@@ -155,15 +141,64 @@ export function SettingsSheet() {
           </button>
         </div>
 
-        {/* Diagnostics / Loopback Self-Tests */}
-        <section className="mt-4 rounded-2xl border border-white/8 bg-[#050e1a]/50 p-3.5">
-          <h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-sonic-soft">
-            <Activity className="h-3.5 w-3.5" aria-hidden="true" />
-            端到端离线回环自检
-          </h3>
-          <p className="mt-1 text-[11px] leading-relaxed text-muted">
-            不依赖扬声器/麦克风/相机，直接验证打包、无声频谱泄漏（≤ -70 dBc）、Base45 + ZXing WASM 与 SHA-256 完整性。
-          </p>
+        {/* Clean Consumer Preferences */}
+        <div className="mt-2 divide-y divide-white/8">
+          <SettingRow
+            title="收到文字后自动复制"
+            description="默认关闭，避免附近其他设备覆盖你的剪贴板。"
+          >
+            <Switch
+              checked={settings.autoCopy}
+              onChange={(next) => updateSetting("autoCopy", next)}
+              label="收到文字后自动复制"
+              testId="switch-auto-copy"
+            />
+          </SettingRow>
+
+          <SettingRow
+            title="发送图片前自动压缩"
+            description="自动缩小较大图片，传得更快更稳。"
+          >
+            <Switch
+              checked={settings.autoCompress}
+              onChange={(next) => updateSetting("autoCompress", next)}
+              label="发送图片前自动压缩"
+              testId="switch-auto-compress"
+            />
+          </SettingRow>
+        </div>
+
+        {/* Utility Actions */}
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-white/8 pt-4">
+          <button
+            type="button"
+            onClick={() => void handleInstall()}
+            className="btn-secondary px-3.5 py-2 text-xs"
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            {installPromptReady ? "添加到主屏幕" : "离线安装方法"}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              void clearAllHistory().then(() => pushToast("已清空接收记录", "info"));
+            }}
+            className="btn-ghost px-3 py-2 text-xs text-rose-300 hover:bg-rose-400/10"
+          >
+            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+            清空接收记录
+          </button>
+        </div>
+
+        {/* Collapsed Diagnostics (keeps normal UI spotless) */}
+        <details
+          data-testid="advanced-diagnostics"
+          className="mt-4 rounded-2xl border border-white/8 bg-[#050e1a]/50 px-3.5 py-2.5"
+        >
+          <summary className="cursor-pointer select-none text-xs font-medium text-muted hover:text-ink">
+            设备诊断
+          </summary>
 
           <div className="mt-3 space-y-3">
             <div>
@@ -175,7 +210,7 @@ export function SettingsSheet() {
                 className="btn-secondary w-full py-2 text-xs"
               >
                 <Radio className="h-3.5 w-3.5 text-sonic" aria-hidden="true" />
-                运行无声声波回环自检（19 kHz + 频谱泄漏门禁）
+                声音通道自检
               </button>
               <LoopbackBadge
                 report={loopback.acoustic}
@@ -193,7 +228,7 @@ export function SettingsSheet() {
                 className="btn-secondary w-full py-2 text-xs"
               >
                 <QrCode className="h-3.5 w-3.5 text-beacon" aria-hidden="true" />
-                运行高速光码回环自检（uqr + ZXing WASM + RaptorQ）
+                扫码通道自检
               </button>
               <LoopbackBadge
                 report={loopback.optical}
@@ -202,93 +237,7 @@ export function SettingsSheet() {
               />
             </div>
           </div>
-        </section>
-
-        {/* Preferences */}
-        <div className="mt-3 divide-y divide-white/8">
-          <SettingRow
-            title="收到文本后自动复制"
-            description="默认关闭。声波与光码属于近场广播通道，开启后收到即写入剪贴板。"
-          >
-            <Switch
-              checked={settings.autoCopy}
-              onChange={(next) => updateSetting("autoCopy", next)}
-              label="收到文本后自动复制"
-              testId="switch-auto-copy"
-            />
-          </SettingRow>
-
-          <SettingRow
-            title="发送图片时自动压缩"
-            description="超过 400 KB 的图片先本地压缩，大幅缩短传输时间。"
-          >
-            <Switch
-              checked={settings.autoCompress}
-              onChange={(next) => updateSetting("autoCompress", next)}
-              label="发送图片时自动压缩"
-              testId="switch-auto-compress"
-            />
-          </SettingRow>
-
-          <SettingRow
-            title="默认无声超声波档位"
-            description="19.0 kHz 单音模式零互调失真，对绝大多数人完全不可闻。"
-          >
-            <select
-              aria-label="默认无声超声波档位"
-              value={settings.acousticProfile}
-              onChange={(e) => updateSetting("acousticProfile", e.target.value as AcousticProfileId)}
-              className="field h-9 w-44 px-2 text-xs"
-            >
-              {PROFILE_OPTIONS.map((opt) => (
-                <option key={opt.id} value={opt.id}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </SettingRow>
-
-          <SettingRow
-            title="默认光码密度"
-            description="稳健适合小屏/弱光；均衡适合日常；极速适合大屏传输大文件。"
-          >
-            <select
-              aria-label="默认光码密度"
-              value={settings.opticalDensity}
-              onChange={(e) => updateSetting("opticalDensity", e.target.value as OpticalDensityId)}
-              className="field h-9 w-36 px-2 text-xs"
-            >
-              {OPTICAL_DENSITY_LIST.map((preset) => (
-                <option key={preset.id} value={preset.id}>
-                  {preset.label} ({preset.targetFps} fps)
-                </option>
-              ))}
-            </select>
-          </SettingRow>
-        </div>
-
-        {/* Footer Actions */}
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-white/8 pt-4">
-          <button
-            type="button"
-            onClick={() => void handleInstall()}
-            className="btn-secondary px-3.5 py-2 text-xs"
-          >
-            <Download className="h-3.5 w-3.5" aria-hidden="true" />
-            {installPromptReady ? "安装为离线 App" : "PWA 安装说明"}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              void clearAllHistory().then(() => pushToast("已清空本地历史记录", "info"));
-            }}
-            className="btn-ghost px-3 py-2 text-xs text-rose-300 hover:bg-rose-400/10"
-          >
-            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-            清空历史
-          </button>
-        </div>
+        </details>
       </div>
     </div>
   );

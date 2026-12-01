@@ -45,7 +45,7 @@ describe("deriveReceiveHealth", () => {
       NOW,
     );
     expect(quiet.state).toBe("silent");
-    expect(receiveHealthLabel(quiet)).toContain("电平很低");
+    expect(receiveHealthLabel(quiet)).toContain("环境较安静");
   });
 
   it("reports receiving only for a recent decoded packet", () => {

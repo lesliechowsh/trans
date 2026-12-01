@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_LINEAR_CEILING,
+  DEFAULT_RX_PEAK_CEILING,
+  UltrasonicRxFilter,
   applyBurstEnvelope,
   applyUltrasonicHighPass,
   conditionUltrasonicTx,
@@ -116,5 +118,55 @@ describe("acoustic/conditioning", () => {
     expect(silentBoundary.firstActiveIndex).toBe(-1);
     expect(silentBoundary.onsetJump).toBe(0);
     expect(silentBoundary.edgeEnvelopeRatio).toBe(0);
+  });
+
+  it("streams stateful 17.5 kHz Butterworth HPF + soft RMS AGC in UltrasonicRxFilter without boosting silence", () => {
+    expect(() => new UltrasonicRxFilter({ sampleRate: 0 })).toThrow(RangeError);
+    expect(() => new UltrasonicRxFilter({ sampleRate: Number.NaN })).toThrow(RangeError);
+
+    const sr = 48_000;
+    const filter = new UltrasonicRxFilter({ sampleRate: sr });
+    expect(filter.process(new Float32Array(0)).length).toBe(0);
+
+    // Dead silence must NOT be amplified
+    const tinyNoise = new Float32Array(4096).fill(1e-6);
+    const silentOut = filter.process(tinyNoise);
+    let silentPeak = 0;
+    for (let i = 0; i < silentOut.length; i++) silentPeak = Math.max(silentPeak, Math.abs(silentOut[i]!));
+    expect(silentPeak).toBeLessThan(1e-4);
+
+    // Heavy 300 Hz + 2 kHz computer fan rumble (0.5 amp) mixed with weak 19 kHz ultrasonic tone (0.006 amp)
+    const totalSamples = 4096 * 4;
+    const fan = new Float32Array(totalSamples);
+    const tone = makeSine(19_000, sr, totalSamples, 0.006);
+    const mixed = new Float32Array(totalSamples);
+    for (let i = 0; i < totalSamples; i++) {
+      fan[i] = 0.35 * Math.sin((2 * Math.PI * 240 * i) / sr) + 0.25 * Math.sin((2 * Math.PI * 1_800 * i) / sr);
+      mixed[i] = fan[i]! + tone[i]!;
+    }
+
+    // Stream chunk-by-chunk to exercise stateful biquad carry-over and multi-chunk AGC smoothing
+    const filtered = new Float32Array(totalSamples);
+    for (let off = 0; off < totalSamples; off += 4096) {
+      filtered.set(filter.process(mixed.subarray(off, off + 4096)), off);
+    }
+
+    // Check steady-state tail (chunks 2..3): fan noise crushed (>45 dB attenuation), ultrasonic tone boosted cleanly
+    const tail = filtered.subarray(4096 * 2);
+    const report = measureAudibleLeakageDb(tail, sr, 17_000, 18_000, 21_000);
+    expect(report.leakageDbc).toBeLessThan(-45);
+
+    let peak = 0;
+    for (let i = 0; i < tail.length; i++) peak = Math.max(peak, Math.abs(tail[i]!));
+    expect(peak).toBeGreaterThan(0.05);
+    expect(peak).toBeLessThanOrEqual(DEFAULT_RX_PEAK_CEILING + 1e-4);
+
+    // Peak ceiling strictly enforced on a loud ultrasonic spike
+    filter.reset();
+    const loud = makeSine(19_200, sr, 4096, 1.2);
+    const capped = filter.process(loud);
+    let cappedPeak = 0;
+    for (let i = 0; i < capped.length; i++) cappedPeak = Math.max(cappedPeak, Math.abs(capped[i]!));
+    expect(cappedPeak).toBeLessThanOrEqual(DEFAULT_RX_PEAK_CEILING + 1e-4);
   });
 });

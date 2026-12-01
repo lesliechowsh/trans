@@ -12,7 +12,6 @@ import {
   Radio,
   Share2,
   ShieldCheck,
-  Sparkles,
 } from "lucide-react";
 import { useAppStore } from "../store";
 import type { DecodedFileEntry, ReceivedItem } from "../types";
@@ -99,7 +98,7 @@ function IncomingCard({ item }: { item: ReceivedItem }) {
     } catch {
       /* fallback below */
     }
-    pushToast("当前浏览器不支持直接复制图片，请点击「保存」下载", "info");
+    pushToast("当前浏览器暂不支持直接复制图片，请点击「保存」下载", "info");
   };
 
   const saveBlob = () => {
@@ -129,7 +128,7 @@ function IncomingCard({ item }: { item: ReceivedItem }) {
   const handleUnlock = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!passphrase) {
-      setUnlockError("请输入解锁口令");
+      setUnlockError("请输入提取密码");
       return;
     }
     setUnlocking(true);
@@ -150,6 +149,8 @@ function IncomingCard({ item }: { item: ReceivedItem }) {
   const safeUrl =
     item.kind === "text" && item.text && isSafeHttpUrl(item.text) ? item.text.trim() : null;
   const isOtp = item.kind === "text" && item.subkind === "otp" && item.text !== undefined;
+  const pct =
+    item.total > 0 ? Math.min(99, Math.round((item.received / item.total) * 100)) : 0;
 
   return (
     <article
@@ -170,16 +171,14 @@ function IncomingCard({ item }: { item: ReceivedItem }) {
               <p className="truncate text-sm font-semibold text-ink">{item.name}</p>
               {item.subkind && item.subkind !== "text" ? (
                 <span className="chip py-0.5 text-[10px] text-sonic-soft">
-                  <Sparkles className="h-2.5 w-2.5" aria-hidden="true" />
                   {subkindLabel(item.subkind)}
                 </span>
               ) : null}
             </div>
             <p className="mt-0.5 text-[11px] tabular text-muted">
-              {item.transport === "acoustic" ? "无声声波" : "高速光码"} · {kindLabel(item.kind)} ·{" "}
-              {formatBytes(item.size)}
-              {item.compression === "deflate" ? " · 已压缩" : ""}
-              {item.encrypted ? " · AES-256-GCM" : ""}
+              {item.transport === "acoustic" ? "声音" : "扫码"} · {kindLabel(item.kind)}
+              {item.size > 0 ? ` · ${formatBytes(item.size)}` : ""}
+              {item.encrypted ? " · 已加密" : ""}
             </p>
           </div>
         </div>
@@ -196,9 +195,9 @@ function IncomingCard({ item }: { item: ReceivedItem }) {
           }
         >
           {item.status === "complete"
-            ? "已完成"
+            ? "已收到"
             : item.status === "locked"
-              ? "待解锁"
+              ? "需密码"
               : item.status === "error"
                 ? "出错"
                 : "接收中"}
@@ -209,28 +208,24 @@ function IncomingCard({ item }: { item: ReceivedItem }) {
       {item.status === "receiving" ? (
         <div className="mt-3">
           <div className="flex items-center justify-between text-[11px] tabular text-muted">
-            <span>
-              已收 {item.received} / {item.total > 0 ? item.total : "—"} 块
-            </span>
-            <span>
-              {item.total > 0 ? `${Math.min(99, Math.round((item.received / item.total) * 100))}%` : "等待清单…"}
-            </span>
+            <span>正在接收</span>
+            <span>{item.total > 0 ? `${pct}%` : "准备中…"}</span>
           </div>
           <ProgressBar
             className="mt-1.5"
             value={item.total > 0 ? item.received : 0}
             max={item.total > 0 ? item.total : 1}
-            label="消息接收进度"
+            label="接收进度"
             tone={item.transport === "optical" ? "beacon" : "sonic"}
           />
         </div>
       ) : null}
 
-      {/* Inline Passphrase Unlock Form */}
+      {/* Inline Password Unlock Form */}
       {item.status === "locked" ? (
         <form onSubmit={(e) => void handleUnlock(e)} className="mt-3 space-y-2">
           <p className="text-xs leading-relaxed text-amber-200/90">
-            此内容使用 AES-256-GCM 端到端加密，请输入发送端设置的口令解密。
+            此内容已设置密码保护，请输入发送端设置的提取密码查看。
           </p>
           <div className="flex gap-2">
             <input
@@ -238,7 +233,7 @@ function IncomingCard({ item }: { item: ReceivedItem }) {
               data-testid="unlock-passphrase-input"
               value={passphrase}
               onChange={(e) => setPassphrase(e.target.value)}
-              placeholder="输入口令…"
+              placeholder="请输入提取密码…"
               autoComplete="off"
               className="field h-10 flex-1 px-3 text-sm"
             />
@@ -253,7 +248,7 @@ function IncomingCard({ item }: { item: ReceivedItem }) {
               ) : (
                 <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
               )}
-              解锁
+              查看
             </button>
           </div>
           {unlockError ? (
@@ -279,7 +274,7 @@ function IncomingCard({ item }: { item: ReceivedItem }) {
                   className="btn-primary h-9 px-3 text-xs"
                 >
                   {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                  {copied ? "已复制" : "复制验证码"}
+                  {copied ? "已复制" : "复制"}
                 </button>
               </div>
             ) : (
@@ -303,7 +298,7 @@ function IncomingCard({ item }: { item: ReceivedItem }) {
             <div className="space-y-1.5 rounded-xl border border-white/8 bg-[#040c17]/80 p-2.5">
               <p className="flex items-center gap-1.5 text-[11px] font-medium text-muted">
                 <FolderArchive className="h-3.5 w-3.5 text-sonic" aria-hidden="true" />
-                包含 {item.files.length} 个文件（可单独保存或下载整包 ZIP）
+                共 {item.files.length} 个文件，可逐个保存或下载整包
               </p>
               <div className="max-h-44 space-y-1 overflow-auto scroll-slim">
                 {item.files.map((entry) => (
@@ -326,7 +321,7 @@ function IncomingCard({ item }: { item: ReceivedItem }) {
                 ) : (
                   <Copy className="h-3.5 w-3.5" aria-hidden="true" />
                 )}
-                {copied ? "已复制" : "复制文本"}
+                {copied ? "已复制" : "复制"}
               </button>
             ) : null}
 
@@ -360,7 +355,7 @@ function IncomingCard({ item }: { item: ReceivedItem }) {
                 className="btn-primary h-9 px-3.5 text-xs"
               >
                 <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                {item.kind === "bundle" ? "下载 ZIP 整包" : "保存文件"}
+                {item.kind === "bundle" ? "保存全部" : "保存"}
               </button>
             ) : null}
 
@@ -376,23 +371,22 @@ function IncomingCard({ item }: { item: ReceivedItem }) {
             ) : null}
           </div>
 
-          {/* Integrity & Broadcast Honesty Footer */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/6 pt-2 text-[11px] text-muted">
             <span className="inline-flex items-center gap-1 text-emerald-300/90">
               {item.verified ? (
                 <>
                   <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                  内容与发送端一致（SHA-256 已核对）
+                  已完整校验
                 </>
               ) : (
                 <>
                   <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  已解包
+                  已接收
                 </>
               )}
             </span>
             <span className="text-[10px] text-muted/75">
-              任何在场设备都可能发出类似消息，请确认来源
+              请确认来自你自己的设备后再打开或复制
             </span>
           </div>
         </div>
@@ -408,8 +402,8 @@ export function IncomingList({ emptyHint }: { emptyHint?: string }) {
     return (
       <EmptyState
         icon={<Radio className="h-5 w-5" aria-hidden="true" />}
-        title="暂未收到新消息"
-        hint={emptyHint ?? "开启无声监听或对准发送端光码，收到后会在这里实时展示。"}
+        title="暂未收到内容"
+        hint={emptyHint ?? "开启声音接收或扫码，收到后会直接出现在这里。"}
       />
     );
   }

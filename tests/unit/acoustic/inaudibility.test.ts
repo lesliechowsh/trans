@@ -1,15 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
   ALL_ACOUSTIC_PROFILE_IDS,
+  AcousticChunkAssembler,
   DEFAULT_LINEAR_CEILING,
   SHORT_FRAME_BYTES,
   STD_FRAME_BYTES,
   UltrasonicReceiver,
   UltrasonicTransmitter,
+  encodeAcousticChunks,
   measureAudibleLeakageDb,
   measureBoundaryDiscontinuity,
 } from "../../../src/core/acoustic";
-import { impair } from "../../../src/core/channel";
+import { gaussian, impair, makePrng } from "../../../src/core/channel";
 
 /**
  * Hard CI Inaudibility & Acoustic Channel Gate.
@@ -107,6 +109,94 @@ describe("acoustic/inaudibility CI gate", () => {
         frameBytes: STD_FRAME_BYTES,
         payload: fountainPacket,
       });
+    } finally {
+      rx.dispose();
+    }
+  });
+
+  it("decodes weak compact-text & XOR-protected multi-chunk bursts under heavy computer fan noise (+30 dB low-freq + hiss)", async () => {
+    const sr = 48_000;
+    const tx = await UltrasonicTransmitter.create({ sampleRate: sr, profile: "ultra-silent" });
+    const rx = await UltrasonicReceiver.create({
+      sampleRate: sr,
+      profiles: ["ultra-silent"],
+      frameSizes: [STD_FRAME_BYTES, SHORT_FRAME_BYTES],
+    });
+    const prng = makePrng(2026);
+
+    function addComputerFanNoise(clean: Float32Array, signalGain: number): Float32Array {
+      const out = new Float32Array(clean.length);
+      let hissState = 0;
+      for (let i = 0; i < clean.length; i++) {
+        // Multi-harmonic laptop fan + AC hum (60..3200 Hz, ~0.22 RMS -> >30 dB louder than 0.006 signal!)
+        const fanRumble =
+          0.18 * Math.sin((2 * Math.PI * 115 * i) / sr) +
+          0.14 * Math.sin((2 * Math.PI * 230 * i) / sr) +
+          0.10 * Math.sin((2 * Math.PI * 690 * i) / sr) +
+          0.08 * Math.sin((2 * Math.PI * 2_400 * i) / sr);
+        // Low-pass filtered airflow hiss (~0..4 kHz)
+        hissState = 0.72 * hissState + 0.28 * gaussian(prng) * 0.06;
+        // Faint ultrasonic room noise floor
+        const ultraFloor = gaussian(prng) * 0.00025;
+        out[i] = clean[i]! * signalGain + fanRumble + hissState + ultraFloor;
+      }
+      return out;
+    }
+
+    try {
+      // 1. Compact single-frame text fast-path (28 B URL -> single 64 B frame, zero fragmentation)
+      const urlBytes = new TextEncoder().encode("https://sonicdrop.app/r/8492");
+      const compactClean = tx.encodeFrame({
+        kind: "compact-text",
+        payload: urlBytes,
+        compressed: false,
+      });
+      const compactLeak = measureAudibleLeakageDb(compactClean, sr, 17_500, 18_000, 21_000);
+      expect(compactLeak.leakageDbc).toBeLessThanOrEqual(-70);
+
+      const noisyCompact = addComputerFanNoise(compactClean, 0.03); // weak ~0.006 peak signal!
+      const compactDecoded = [
+        ...rx.feed(new Float32Array(2048)),
+        ...rx.feed(noisyCompact),
+        ...rx.flush(),
+      ];
+      expect(compactDecoded).toContainEqual({
+        kind: "compact-text",
+        frameBytes: STD_FRAME_BYTES,
+        compressed: false,
+        payload: urlBytes,
+      });
+
+      // 2. Zero-fragmentation multi-chunk + XOR parity (140 B payload, drop chunk #0 -> recovered via XOR!)
+      const longPayload = new Uint8Array(140).map((_, i) => (i * 19 + 11) & 0xff);
+      const schedule = encodeAcousticChunks(longPayload, 0x4242);
+      const droppedSchedule = schedule.slice(1); // drop chunk #0 completely!
+
+      const partsPcm = droppedSchedule.map((frame64) =>
+        tx.encodeFrame({ kind: "chunk", payload: frame64 }),
+      );
+      const gap = 4_800;
+      const totalLen = partsPcm.reduce((sum, p) => sum + p.length, 0) + gap * (partsPcm.length - 1);
+      const joined = new Float32Array(totalLen);
+      let off = 0;
+      for (const p of partsPcm) {
+        joined.set(p, off);
+        off += p.length + gap;
+      }
+
+      const noisyStream = addComputerFanNoise(joined, 0.03);
+      const rxFrames = [...rx.feed(noisyStream), ...rx.flush()];
+      const assembler = new AcousticChunkAssembler();
+      let recovered: Uint8Array | null = null;
+      for (const f of rxFrames) {
+        if (f.kind !== "chunk") continue;
+        const ev = assembler.ingest(f.payload);
+        if (ev?.kind === "complete") {
+          recovered = ev.data;
+          break;
+        }
+      }
+      expect(recovered).toEqual(longPayload);
     } finally {
       rx.dispose();
     }

@@ -39,6 +39,9 @@ interface NativeBarcodeDetectorConstructor {
   getSupportedFormats?: () => Promise<readonly string[]>;
 }
 
+/** Consecutive miss frames before native BarcodeDetector auto-falls back to zxing-wasm. */
+const NATIVE_MISS_FALLBACK_FRAMES = 20;
+
 export interface OpticalScannerOptions {
   /** Prefer hardware-accelerated native `BarcodeDetector` when available (default `true`). */
   readonly preferNative?: boolean;
@@ -275,6 +278,17 @@ export class OpticalScanner {
     }
   };
 
+  private fallbackToWorker(): void {
+    this.missCount = 0;
+    try {
+      this.initWorkerEngine();
+    } catch (fallbackErr: unknown) {
+      this.onError?.(
+        fallbackErr instanceof Error ? fallbackErr : new Error(String(fallbackErr)),
+      );
+    }
+  }
+
   private scanWithNative(detector: NativeBarcodeDetector): void {
     this.inFlight = true;
     const startedAt = performance.now();
@@ -288,18 +302,19 @@ export class OpticalScanner {
         const hit = barcodes.find((item) => item.rawValue.length > 0);
         const position = hit ? cornerPointsToQuad(hit.cornerPoints) : null;
         this.recordResult(hit ? hit.rawValue : null, position, decodeMs, "native");
+        if (
+          !hit &&
+          this.activeEngine === "native" &&
+          this.missCount >= NATIVE_MISS_FALLBACK_FRAMES
+        ) {
+          this.fallbackToWorker();
+        }
       })
       .catch(() => {
         if (!this.running) return;
         this.inFlight = false;
         // Seamless runtime fallback to zxing-wasm worker if native BarcodeDetector fails.
-        try {
-          this.initWorkerEngine();
-        } catch (fallbackErr: unknown) {
-          this.onError?.(
-            fallbackErr instanceof Error ? fallbackErr : new Error(String(fallbackErr)),
-          );
-        }
+        this.fallbackToWorker();
       });
   }
 

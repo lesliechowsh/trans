@@ -4,20 +4,17 @@
  */
 
 import type {
-  AcousticProfileId,
   DecodedFileEntry,
-  OpticalDensityId,
+  DecodedPayload,
   PayloadKind,
   PayloadMetadata,
   TextSubkind,
   TransportAdvice,
   TransportKind,
 } from "../core/protocol/types";
-import type { HardwareDiagnosis, UltrasonicSpectrumSnapshot } from "../audio/spectrum";
 import type {
   OpticalCameraCapabilities,
   OpticalCameraDevice,
-  OpticalRxEngine,
   QuadPosition,
 } from "../optical/types";
 
@@ -43,7 +40,6 @@ export interface AcousticTxProgress {
   readonly totalCycles: number | null;
   readonly elapsedSec: number;
   readonly estimatedSec: number;
-  readonly profile: AcousticProfileId;
   readonly singleFrame: boolean;
 }
 
@@ -51,30 +47,19 @@ export interface OpticalTxProgress {
   readonly frameIndex: number;
   readonly frameCount: number;
   readonly cycle: number;
-  readonly fps: number;
-  readonly actualFps: number;
   readonly staticMode: boolean;
-  readonly density: OpticalDensityId;
-  readonly qrVersion: number;
 }
 
 export interface AcousticRxProgress {
   readonly msgId: number;
   readonly received: number;
   readonly required: number;
-  readonly transferLength: number;
 }
 
 export interface OpticalRxProgress {
   readonly msgId: number;
   readonly received: number;
   readonly required: number;
-  readonly totalBytes: number;
-  readonly bytesPerSec: number;
-  readonly fps: number;
-  readonly decodeMs: number;
-  readonly engine: OpticalRxEngine;
-  readonly etaSec: number;
   readonly position: QuadPosition | null;
   readonly videoWidth: number;
   readonly videoHeight: number;
@@ -125,8 +110,6 @@ export interface AcousticSendController {
 }
 
 export interface OpticalSendController {
-  setFps(fps: number): void;
-  switchDensity(density: OpticalDensityId): Promise<void>;
   pause(): void;
   resume(): void;
   stop(): void;
@@ -135,26 +118,24 @@ export interface OpticalSendController {
 
 export interface AcousticReceiveController {
   stop(): Promise<void>;
-  runHardwareCheck(): Promise<HardwareDiagnosis>;
 }
 
 export interface OpticalReceiveController {
   stop(): Promise<void>;
   readonly capabilities: OpticalCameraCapabilities;
   readonly activeDeviceId: string | null;
-  readonly engine: OpticalRxEngine;
   listCameras(): Promise<OpticalCameraDevice[]>;
   switchCamera(deviceId: string): Promise<OpticalCameraCapabilities>;
   setTorch(enabled: boolean): Promise<boolean>;
-  setZoom(zoom: number): Promise<boolean>;
 }
 
 export interface AcousticReceiveHandlers {
   onLevel?(level: number): void;
-  onSpectrum?(snapshot: UltrasonicSpectrumSnapshot): void;
   onStats?(stats: ReceiveStats): void;
   onProgress?(progress: AcousticRxProgress): void;
   onEnvelope?(envelopeBytes: Uint8Array, msgId: number): void;
+  onPayload?(payload: DecodedPayload, msgId: number): void;
+  onHardwareHint?(hint: string | null): void;
   onError?(message: string): void;
 }
 
@@ -174,9 +155,6 @@ export interface ReceivedItem {
   readonly name: string;
   readonly mime: string;
   readonly size: number;
-  readonly originalBytes: number;
-  readonly compressedBytes: number;
-  readonly compression: "none" | "deflate";
   readonly encrypted: boolean;
   readonly locked: boolean;
   readonly rawEncrypted?: Uint8Array;
@@ -210,11 +188,6 @@ export interface HistoryItem {
 export interface AppSettings {
   readonly autoCopy: boolean;
   readonly autoCompress: boolean;
-  readonly acousticProfile: AcousticProfileId;
-  readonly acousticVolume: number;
-  readonly acousticLoop: boolean;
-  readonly opticalDensity: OpticalDensityId;
-  readonly preferNativeBarcode: boolean;
 }
 
 export type ToastTone = "success" | "error" | "info";
@@ -235,18 +208,14 @@ export interface CompressResult {
 }
 
 export type {
-  AcousticProfileId,
   DecodedFileEntry,
-  HardwareDiagnosis,
+  DecodedPayload,
   OpticalCameraCapabilities,
   OpticalCameraDevice,
-  OpticalDensityId,
-  OpticalRxEngine,
   PayloadKind,
   PayloadMetadata,
   QuadPosition,
   TextSubkind,
   TransportAdvice,
   TransportKind,
-  UltrasonicSpectrumSnapshot,
 };

@@ -12,12 +12,6 @@ function readDismissed(): boolean {
   }
 }
 
-/**
- * One-time, plain-language notice that sound and light are broadcast channels.
- * This is framed as a surroundings check ("make sure nobody is watching or
- * listening") rather than a warning about the data itself: the tool cannot know
- * what the user is sending, but the user can see who is around them.
- */
 export function NearbyNotice() {
   const [open, setOpen] = useState(() => !readDismissed());
 
@@ -54,21 +48,16 @@ export function NearbyNotice() {
         </span>
         <div className="min-w-0 flex-1">
           <h3 id="nearby-notice-title" className="text-sm font-semibold text-ink">
-            发送前，先确认一下周围
+            发送前，先留意周围环境
           </h3>
           <p className="mt-1 text-xs leading-relaxed text-muted">
-            声音和光码都是“当面广播”：附近的设备能听到这段声音，也能拍到这块屏幕。
-            在安静的房间里，站在旁边的人同样可能收到你的内容。
-          </p>
-          <p className="mt-1.5 text-xs leading-relaxed text-muted">
-            所以发送之前，请留意身边有没有人能看到屏幕或听到声音；收到消息时，也确认一下
-            内容是不是你自己发起的，再决定要不要复制或打开。
+            声音和二维码都是面对面近场传播，附近的设备也能接收到。如果发送私密内容，可以顺手加一个提取密码。
           </p>
           <div className="mt-3 flex flex-wrap items-center gap-2">
             <button type="button" onClick={dismiss} className="btn-secondary px-3 py-1.5 text-xs">
-              我知道了
+              知道了
             </button>
-            <span className="text-[11px] text-muted/70">这条提示只会出现一次</span>
+            <span className="text-[11px] text-muted/70">只提示一次</span>
           </div>
         </div>
         <button

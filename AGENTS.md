@@ -15,9 +15,9 @@ Every change must pass **`bun run verify`** (10 automated gates, zero skips):
 | 3 | `unit` | `bun run test:coverage` | Vitest + `fast-check`, Istanbul `perFile` ≥ `90/90/90/85` on `src/core/**/*.ts` |
 | 4 | `build` | `VITE_E2E=1 bun run build` | Vite + `vite-plugin-pwa` production bundle |
 | 5 | `artifacts` | `bun run artifacts` | PWA manifest/icons, `sw.js` WASM precache, `pcm-tap.worklet.js`, size budgets, zero CDN origins, `src/vendor/**/*.js` ESM export + zero dangling `sourceMappingURL` |
-| 6 | `dev-e2e` | `bun run e2e:dev` | Live `dev:https` (`HTTPS=1 vite`) browser flows via `ego-browser`: ultrasonic TX, static & multi-frame high-entropy fountain QR, AES-256-GCM, loopbacks, zero console/page/HTTP≥400 errors, zero Vite server log errors, `.verify/e2e-dev.png` |
-| 7 | `e2e` | `bun run e2e` | Production `vite preview` via `ego-browser`: acoustic (`leakageDbc <= -70`) & optical loopbacks, ultrasonic & multi-frame fountain QR TX, CDP network/error checks, mobile `390×844` zero horizontal overflow, `.verify/e2e.png` |
-| 8 | `mutation` | `bun run mutation` | All 23 semantic mutants in `scripts/mutants.mjs` KILLED; whitespace control SURVIVES |
+| 6 | `dev-e2e` | `bun run e2e:dev` | Live `dev:https` (`HTTPS=1 vite`) browser flows via `ego-browser`: zero-jargon consumer UI & no pre-send placeholder QR, ultrasonic TX, static & multi-frame high-entropy fountain QR, password encryption, loopbacks (`leakageDbc <= -70`), zero console/page/HTTP≥400 errors, zero Vite server log errors, `.verify/e2e-dev.png` |
+| 7 | `e2e` | `bun run e2e` | Production `vite preview` via `ego-browser`: zero-jargon consumer UI & no pre-send placeholder QR, acoustic (`leakageDbc <= -70`) & optical loopbacks, ultrasonic & multi-frame fountain QR TX, CDP network/error checks, mobile `390×844` zero horizontal overflow, `.verify/e2e.png` |
+| 8 | `mutation` | `bun run mutation` | All 25 semantic mutants in `scripts/mutants.mjs` KILLED; whitespace control SURVIVES |
 | 9 | `self-test` | `bun run selftest:verifier` | Proves mutation harness distinguishes weak vs. strong test fixtures |
 | 10 | `shipping` | `scripts/check-shipping-build.mjs` | Rebuilds without `VITE_E2E` and asserts zero `__sonicdrop` in `dist/assets/*.js` |
 
@@ -46,30 +46,41 @@ Every change must pass **`bun run verify`** (10 automated gates, zero skips):
 
 ---
 
-## 4. Acoustic Inaudibility Non-Negotiables
+## 4. Acoustic Inaudibility & Reliability Non-Negotiables
 
-- **Carrier floor ≥ 18.5 kHz** (default `ultra-silent`: `19.0–19.7 kHz`, `MT_FASTEST` single-tone zero-IMD). Never use default `ggwave` `ULTRASOUND_*` protocols (they start at `15.0 kHz`).
+- **Carrier floor ≥ 18.5 kHz** (default `ultra-silent`: `18.56–19.27 kHz`, `bin = 396`, `MT_FASTEST` single-tone zero-IMD for optimal real-room tweeter/mic SNR while staying strictly inaudible). Never use default `ggwave` `ULTRASOUND_*` protocols (they start at `15.0 kHz`).
 - **Speaker-linear drive & shaping**:
-  - `ggwave` drive volume hard-capped to `[5, 25]` (`clampSafeVolume`).
+  - `ggwave` drive volume hard-capped to `[5, 25]` (`clampSafeVolume`, default `24` for single-tone `ultra-silent`).
   - 20 ms Hann fade-in/out anchored to actual non-zero burst edges (`applyBurstEnvelope`).
   - Zero-phase 4th-order Butterworth HPF (`fMin - 500 Hz`) + strictly linear peak ceiling `<= 0.35` (`applyUltrasonicHighPass`).
   - Hard CI spectral gate: digital leakage below `17.5 kHz` MUST remain **`<= -70 dBc`** across all 4 profiles (`measureAudibleLeakageDb`).
-- **NEVER reintroduce audible preflight tones or UI beeps** (only silent high-frequency calibration pulses on explicit user action).
+- **RX fan-noise & speech immunity**: `UltrasonicReceiver` runs a stateful streaming 4th-order Butterworth HPF at `17.5 kHz` + gentle band-limited RMS soft AGC (`UltrasonicRxFilter`) before `ggwave.decode()` so ambient laptop fans/speech cannot drown out weak room signals.
+- **Zero-stall acoustic framing**:
+  - Plain short text (`<= 57 B` compressed) travels in **1 single unfragmented frame** (`SHORT_TEXT_MAGIC = 0x55` `32 B` or `STD_TEXT_MAGIC = 0x56` `64 B`).
+  - Larger acoustic payloads (`58..512 B`, `ACOUSTIC_HARD_CAP_BYTES = 512`) travel via self-contained `64 B` indexed chunks + XOR parity (`CHUNK_FRAME_MAGIC = 0x43`, `PARITY_FRAME_MAGIC = 0x58`, `AcousticChunkAssembler`) with zero 2-part fragmentation cliff.
+- **NEVER reintroduce audible preflight tones or UI beeps**.
 - **`@vpalmisano/ggwave@0.4.3-2` WASM invariants**:
-  - Fixed-length hard ceiling is **`64 B`** (`STD_FRAME_BYTES = 64`; `65..96 B` trap in WASM). Payloads `58..110 B` (including compact `SD3` envelopes and `74 B` compact RaptorQ droplets) travel transparently via 2-part fragmentation (`PART_FRAME_MAGIC = 0x50`) + `AcousticPartReassembler`.
+  - Fixed-length hard ceiling is **`64 B`** (`STD_FRAME_BYTES = 64`; `65..96 B` trap in WASM).
   - Instance pool ceiling is `kMaxInstances = 4` (keep default RX to 3 slots so slot #4 remains free for loopback TX).
   - Always set `GGWAVE_OPERATING_MODE_USE_DSS`, copy Embind views immediately before WASM heap mutation, and feed RX in `>= 4096`-sample chunks for `44.1 kHz` hardware support.
 
 ---
 
-## 5. Strict Quality & Honest Reporting
+## 5. Consumer-First Minimalism & Zero-Jargon UX
+
+- **No technical jargon or tuning knobs in consumer UI**: Never surface `kHz`, `dBc`, `Base45`, `RaptorQ`, `ZXing`, `WASM`, `AES-256-GCM`, `SHA-256`, `dBFS`, `SNR`, `fps`, `QR v`, frequency/volume/density pickers, or spectrum graphs on the main Send/Receive screens (enforced mechanically by `e2e-dev.mjs` and `e2e-browser.mjs`). Diagnostics live strictly inside the collapsed `advanced-diagnostics` disclosure in Settings.
+- **No pre-send placeholder QR**: Never render `[data-testid=qr-canvas]` on the Send tab before the user actively starts sending (enforced mechanically by `e2e-dev.mjs` and `e2e-browser.mjs`).
+
+---
+
+## 6. Strict Quality & Honest Reporting
 
 - **Never relax an assertion, lint rule, coverage threshold, or mutant to make a check pass.**
 - Report only **actually measured** results with exact conditions (commit/working tree, OS, Bun version, exact command) and explicitly state what the measurement does **not** cover (e.g., physical speaker→mic over-air acoustics or physical smartphone camera scanning).
 
 ---
 
-## 6. Staged Git Commits ("持续阶段性提交")
+## 7. Staged Git Commits ("持续阶段性提交")
 
 - Commit at each **verified milestone** (`bun run verify` green): keep commits atomic, focused, and cleanly described so history is easy to audit or bisect.
 - Do not accumulate large uncommitted diffs spanning unrelated phases.

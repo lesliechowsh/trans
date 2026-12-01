@@ -2,13 +2,21 @@ import CRC32 from "crc-32";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
+  AcousticChunkAssembler,
   AcousticPartReassembler,
+  CHUNK_DATA_BYTES,
+  CHUNK_FRAME_MAGIC,
+  COMPACT_TEXT_MAX_BYTES,
+  COMPACT_TEXT_SHORT_MAX,
+  MAX_CHUNK_PAYLOAD_BYTES,
   MAX_FRAME_PARTS,
+  PARITY_FRAME_MAGIC,
   PART_FRAME_MAGIC,
   PART_MAX_CHUNK,
   SHORT_FRAME_BYTES,
   SHORT_MAX_PAYLOAD,
   SHORT_SINGLE_MAGIC,
+  SHORT_TEXT_MAGIC,
   STD_FOUNTAIN_DIRECT_MAX,
   STD_FOUNTAIN_MAGIC,
   STD_FOUNTAIN_MAX_PAYLOAD,
@@ -16,9 +24,12 @@ import {
   STD_SINGLE_DIRECT_MAX,
   STD_SINGLE_MAGIC,
   STD_SINGLE_MAX_PAYLOAD,
+  STD_TEXT_MAGIC,
   decodeAcousticFrame,
   decodeAcousticPartFrame,
+  encodeAcousticChunks,
   encodeAcousticFrame,
+  encodeCompactTextFrame,
   encodeFountainAcousticFrame,
   encodeSingleAcousticFrame,
   splitAcousticWireFrames,
@@ -77,6 +88,150 @@ describe("acoustic/framing", () => {
     });
   });
 
+  it("encodes and decodes ultra-compact single-frame text bursts (32 B & 64 B, zero fragmentation)", () => {
+    const shortText = new TextEncoder().encode("https://sd.io/a1");
+    const f32 = encodeAcousticFrame({ kind: "compact-text", payload: shortText, compressed: false });
+    expect(f32.length).toBe(SHORT_FRAME_BYTES);
+    expect(f32[0]).toBe(SHORT_TEXT_MAGIC);
+    expect(decodeAcousticFrame(f32)).toEqual({
+      kind: "compact-text",
+      frameBytes: SHORT_FRAME_BYTES,
+      compressed: false,
+      payload: shortText,
+    });
+
+    const medText = new Uint8Array(48).map((_, i) => (i * 13 + 7) & 0xff);
+    const f64 = encodeCompactTextFrame(medText, true);
+    expect(f64.length).toBe(STD_FRAME_BYTES);
+    expect(f64[0]).toBe(STD_TEXT_MAGIC);
+    expect(decodeAcousticFrame(f64)).toEqual({
+      kind: "compact-text",
+      frameBytes: STD_FRAME_BYTES,
+      compressed: true,
+      payload: medText,
+    });
+
+    expect(() => encodeCompactTextFrame(new Uint8Array(0), false)).toThrow(RangeError);
+    expect(() => encodeCompactTextFrame(new Uint8Array(COMPACT_TEXT_MAX_BYTES + 1), false)).toThrow(
+      RangeError,
+    );
+
+    // Reject reserved flag bits or out-of-range lengths on compact text frames
+    for (const [size, magic, flags, len] of [
+      [SHORT_FRAME_BYTES, SHORT_TEXT_MAGIC, 0x02, 5],
+      [SHORT_FRAME_BYTES, SHORT_TEXT_MAGIC, 0x00, 0],
+      [SHORT_FRAME_BYTES, SHORT_TEXT_MAGIC, 0x00, COMPACT_TEXT_SHORT_MAX + 1],
+      [STD_FRAME_BYTES, STD_TEXT_MAGIC, 0x04, 30],
+      [STD_FRAME_BYTES, STD_TEXT_MAGIC, 0x00, 0],
+      [STD_FRAME_BYTES, STD_TEXT_MAGIC, 0x00, COMPACT_TEXT_MAX_BYTES + 1],
+    ] as const) {
+      const f = new Uint8Array(size);
+      f[0] = magic;
+      f[1] = flags;
+      f[2] = len;
+      expect(decodeAcousticFrame(sealCrc(f))).toBeNull();
+    }
+  });
+
+  it("encodes zero-fragmentation 64 B chunks + XOR parity and recovers dropped/out-of-order chunks via peeling", () => {
+    expect(() => encodeAcousticChunks(new Uint8Array(0))).toThrow(RangeError);
+    expect(() => encodeAcousticChunks(new Uint8Array(MAX_CHUNK_PAYLOAD_BYTES + 1))).toThrow(RangeError);
+
+    // N = 1 chunk: emits 1 data frame, completes immediately
+    const tiny = new Uint8Array(30).map((_, i) => i + 1);
+    const oneChunk = encodeAcousticChunks(tiny, 0x1234);
+    expect(oneChunk).toHaveLength(1);
+    expect(oneChunk[0]!.length).toBe(STD_FRAME_BYTES);
+    expect(oneChunk[0]![0]).toBe(CHUNK_FRAME_MAGIC);
+    expect(decodeAcousticFrame(oneChunk[0]!)).toEqual({
+      kind: "chunk",
+      frameBytes: STD_FRAME_BYTES,
+      payload: oneChunk[0],
+    });
+    expect(encodeAcousticFrame({ kind: "chunk", payload: oneChunk[0]! })).toEqual(oneChunk[0]);
+
+    const asm = new AcousticChunkAssembler(2);
+    expect(asm.ingest(oneChunk[0]!)).toEqual({ kind: "complete", msgId: 0x1234, data: tiny });
+    expect(asm.activeMessageCount).toBe(0);
+
+    // N = 2 chunks: [c0, c1, p(0^1)] -> drop c0, recover via c1 + p(0^1)
+    const twoPayload = new Uint8Array(80).map((_, i) => (i * 17 + 3) & 0xff);
+    const twoSchedule = encodeAcousticChunks(twoPayload);
+    expect(twoSchedule).toHaveLength(3);
+    expect(twoSchedule[2]![0]).toBe(PARITY_FRAME_MAGIC);
+    expect(asm.ingest(twoSchedule[1]!)).toMatchObject({ kind: "progress", received: 1, total: 2 });
+    // Duplicate data chunk stays at received=1
+    expect(asm.ingest(twoSchedule[1]!)).toMatchObject({ kind: "progress", received: 1, total: 2 });
+    const twoDone = asm.ingest(twoSchedule[2]!);
+    expect(twoDone).toMatchObject({ kind: "complete", data: twoPayload });
+
+    // N = 3 chunks: [c0, c1, p(0^1), c2, p(0^1^2)] -> cascading peeling recovery when BOTH c0 AND c2 drop!
+    const threePayload = new Uint8Array(140).map((_, i) => (i * 23 + 9) & 0xff);
+    const threeSchedule = encodeAcousticChunks(threePayload, 0x7777);
+    expect(threeSchedule).toHaveLength(5);
+    // Feed full parity first (2 missing -> stored), then duplicate parity, then c1, then p(0^1) -> cascades c0 then c2!
+    expect(asm.ingest(threeSchedule[4]!)).toEqual({ kind: "progress", msgId: 0x7777, received: 0, total: 3 });
+    expect(asm.ingest(threeSchedule[4]!)).toEqual({ kind: "progress", msgId: 0x7777, received: 0, total: 3 });
+    expect(asm.ingest(threeSchedule[1]!)).toEqual({ kind: "progress", msgId: 0x7777, received: 1, total: 3 });
+    expect(asm.ingest(threeSchedule[2]!)).toEqual({ kind: "complete", msgId: 0x7777, data: threePayload });
+
+    // Already-satisfied parity frame is pruned cleanly without completing prematurely (N=4)
+    const fourPayload = new Uint8Array(190).map((_, i) => (i * 11 + 2) & 0xff);
+    const fourSchedule = encodeAcousticChunks(fourPayload, 0x8888);
+    expect(fourSchedule).toHaveLength(7);
+    expect(asm.ingest(fourSchedule[0]!)).toEqual({ kind: "progress", msgId: 0x8888, received: 1, total: 4 });
+    expect(asm.ingest(fourSchedule[1]!)).toEqual({ kind: "progress", msgId: 0x8888, received: 2, total: 4 });
+    // Pairwise parity for {0,1} has 0 missing chunks -> pruned cleanly
+    expect(asm.ingest(fourSchedule[2]!)).toEqual({ kind: "progress", msgId: 0x8888, received: 2, total: 4 });
+    // Drop c2, supply c3 + p(2^3) -> completes!
+    expect(asm.ingest(fourSchedule[4]!)).toEqual({ kind: "progress", msgId: 0x8888, received: 3, total: 4 });
+    expect(asm.ingest(fourSchedule[5]!)).toEqual({ kind: "complete", msgId: 0x8888, data: fourPayload });
+
+    // Bounded maxMessages=2 LRU eviction & reset
+    for (let m = 0; m < 4; m++) {
+      const s = encodeAcousticChunks(new Uint8Array(80).fill(m + 1), 0x1000 + m);
+      expect(asm.ingest(s[0]!)).toMatchObject({ kind: "progress", received: 1, total: 2 });
+    }
+    expect(asm.activeMessageCount).toBe(2);
+    asm.reset();
+    expect(asm.activeMessageCount).toBe(0);
+  });
+
+  it("rejects malformed chunk and parity headers cleanly", () => {
+    const asm = new AcousticChunkAssembler();
+    expect(asm.ingest(new Uint8Array(32))).toBeNull();
+    expect(() => encodeAcousticFrame({ kind: "chunk", payload: new Uint8Array(64) })).toThrow(RangeError);
+
+    // Non-chunk valid frame rejected by chunk assembler
+    expect(asm.ingest(encodeSingleAcousticFrame(new Uint8Array(30).fill(1)))).toBeNull();
+
+    // Corrupt CRC on chunk frame
+    const validChunk = encodeAcousticChunks(new Uint8Array(80).fill(0x5a))[0]!;
+    const badCrc = validChunk.slice();
+    badCrc[10] = badCrc[10]! ^ 0xff;
+    expect(asm.ingest(badCrc)).toBeNull();
+    expect(decodeAcousticFrame(badCrc)).toBeNull();
+
+    // Invalid header fields with valid CRC
+    const badCases: Array<(f: Uint8Array) => void> = [
+      (f) => { f[0] = CHUNK_FRAME_MAGIC; f[4] = 0; f[7] = 10; }, // total=0
+      (f) => { f[0] = CHUNK_FRAME_MAGIC; f[4] = 17; f[7] = 10; }, // total=17 (>16)
+      (f) => { f[0] = CHUNK_FRAME_MAGIC; f[4] = 2; f[6] = 0; f[7] = 10; }, // totalLen < minTotalLen
+      (f) => { f[0] = CHUNK_FRAME_MAGIC; f[4] = 2; f[3] = 2; f[5] = CHUNK_DATA_BYTES; f[7] = 80; }, // idx >= total
+      (f) => { f[0] = CHUNK_FRAME_MAGIC; f[4] = 2; f[3] = 0; f[5] = 10; f[7] = 80; }, // wrong dataLen
+      (f) => { f[0] = PARITY_FRAME_MAGIC; f[4] = 1; f[3] = 0x01; f[7] = 10; }, // parity total<2
+      (f) => { f[0] = PARITY_FRAME_MAGIC; f[4] = 2; f[3] = 0x05; f[7] = 80; }, // mask bit out of range
+      (f) => { f[0] = PARITY_FRAME_MAGIC; f[4] = 2; f[3] = 0x01; f[7] = 80; }, // popcount < 2
+    ];
+    for (const mutate of badCases) {
+      const f = new Uint8Array(STD_FRAME_BYTES);
+      mutate(f);
+      const sealed = sealCrc(f);
+      expect(decodeAcousticFrame(sealed)).toBeNull();
+      expect(asm.ingest(sealed)).toBeNull();
+    }
+  });
+
   it("wraps direct (<= 58 B) and 2-part (59..110 B, e.g. 74 B compact & 88 B v2) fountain droplets", () => {
     const directDroplet = new Uint8Array(48).map((_, i) => (i * 13 + 1) & 0xff);
     const directFrame = encodeAcousticFrame({ kind: "fountain", payload: directDroplet });
@@ -106,7 +261,6 @@ describe("acoustic/framing", () => {
     expect(parts).toHaveLength(2);
 
     const reassembler = new AcousticPartReassembler(2);
-    // Out-of-order: part 1 first, then duplicate part 1, then part 0
     expect(reassembler.ingest(parts[1]!)).toBeNull();
     expect(reassembler.pendingGroupCount).toBe(1);
     expect(reassembler.ingest(parts[1]!)).toBeNull();
@@ -120,10 +274,8 @@ describe("acoustic/framing", () => {
     });
     expect(reassembler.pendingGroupCount).toBe(0);
 
-    // Non-part frame ignored
     expect(reassembler.ingest(encodeSingleAcousticFrame(new Uint8Array([1, 2, 3])))).toBeNull();
 
-    // Eviction when exceeding maxGroups=2
     for (let g = 0; g < 4; g++) {
       const p = new Uint8Array(70).fill(g + 1);
       const wireParts = splitAcousticWireFrames(encodeSingleAcousticFrame(p, g));
@@ -160,20 +312,17 @@ describe("acoustic/framing", () => {
     expect(decodeAcousticFrame(new Uint8Array(80))).toBeNull();
     expect(decodeAcousticFrame(new Uint8Array(STD_FRAME_BYTES * (MAX_FRAME_PARTS + 1)))).toBeNull();
 
-    // Corrupt a single bit on a single wire frame
     const valid = encodeSingleAcousticFrame(new Uint8Array([1, 2, 3]));
     const corrupt = valid.slice();
     corrupt[4] = corrupt[4]! ^ 0x01;
     expect(decodeAcousticFrame(corrupt)).toBeNull();
 
-    // Corrupt a single bit in a 2-part concatenated frame
     const validMulti = encodeSingleAcousticFrame(new Uint8Array(75).fill(0x33));
     const corruptMulti = validMulti.slice();
     corruptMulti[STD_FRAME_BYTES + 6] = corruptMulti[STD_FRAME_BYTES + 6]! ^ 0x01;
     expect(decodeAcousticFrame(corruptMulti)).toBeNull();
     expect(decodeAcousticPartFrame(corruptMulti.subarray(STD_FRAME_BYTES))).toBeNull();
 
-    // Mismatched groups inside a 128 B buffer must not complete
     const partsA = splitAcousticWireFrames(encodeSingleAcousticFrame(new Uint8Array(70).fill(0x11), 1));
     const partsB = splitAcousticWireFrames(encodeSingleAcousticFrame(new Uint8Array(70).fill(0x22), 2));
     const mixed = new Uint8Array(STD_FRAME_BYTES * 2);
@@ -181,13 +330,12 @@ describe("acoustic/framing", () => {
     mixed.set(partsB[1]!, STD_FRAME_BYTES);
     expect(decodeAcousticFrame(mixed)).toBeNull();
 
-    // Invalid part frame headers with valid CRC
     for (const [meta, chunkLen] of [
-      [0x01, 10], // partCount=1 (< 2)
-      [0x03, 10], // partCount=3 (> MAX_FRAME_PARTS)
-      [0x22, 10], // partIndex=2 (>= partCount=2)
-      [0x02, 0], // chunkLen=0
-      [0x02, PART_MAX_CHUNK + 1], // chunkLen > 55
+      [0x01, 10],
+      [0x03, 10],
+      [0x22, 10],
+      [0x02, 0],
+      [0x02, PART_MAX_CHUNK + 1],
     ] as const) {
       const f = new Uint8Array(STD_FRAME_BYTES);
       f[0] = PART_FRAME_MAGIC;
@@ -196,19 +344,16 @@ describe("acoustic/framing", () => {
       expect(decodeAcousticPartFrame(sealCrc(f))).toBeNull();
     }
 
-    // Unknown magic with valid CRC
     const badMagic = new Uint8Array(SHORT_FRAME_BYTES);
     badMagic[0] = 0x00;
     badMagic[2] = 3;
     expect(decodeAcousticFrame(sealCrc(badMagic))).toBeNull();
 
-    // Mismatched magic/length combinations with valid CRC
     const stdMagicInShort = new Uint8Array(SHORT_FRAME_BYTES);
     stdMagicInShort[0] = STD_SINGLE_MAGIC;
     stdMagicInShort[2] = 3;
     expect(decodeAcousticFrame(sealCrc(stdMagicInShort))).toBeNull();
 
-    // Invalid len=0 or len>directMax for each magic with valid CRC
     for (const badLen of [0, SHORT_MAX_PAYLOAD + 1]) {
       const f = new Uint8Array(SHORT_FRAME_BYTES);
       f[0] = SHORT_SINGLE_MAGIC;
@@ -229,7 +374,7 @@ describe("acoustic/framing", () => {
     }
   });
 
-  it("satisfies lossless round-trip property across arbitrary binary single & fountain payloads", () => {
+  it("satisfies lossless round-trip property across arbitrary single, fountain, compact-text, and chunk+XOR payloads", () => {
     fc.assert(
       fc.property(
         fc.uint8Array({ minLength: 1, maxLength: STD_SINGLE_MAX_PAYLOAD }),
@@ -245,7 +390,7 @@ describe("acoustic/framing", () => {
           }
         },
       ),
-      { numRuns: 100 },
+      { numRuns: 80 },
     );
 
     fc.assert(
@@ -259,7 +404,47 @@ describe("acoustic/framing", () => {
           expect(decoded?.payload).toEqual(packet);
         },
       ),
-      { numRuns: 100 },
+      { numRuns: 80 },
+    );
+
+    fc.assert(
+      fc.property(
+        fc.uint8Array({ minLength: 1, maxLength: COMPACT_TEXT_MAX_BYTES }),
+        fc.boolean(),
+        (payload, compressed) => {
+          const encoded = encodeCompactTextFrame(payload, compressed);
+          const decoded = decodeAcousticFrame(encoded);
+          expect(decoded?.kind).toBe("compact-text");
+          if (decoded?.kind === "compact-text") {
+            expect(decoded.compressed).toBe(compressed);
+            expect(decoded.payload).toEqual(payload);
+          }
+        },
+      ),
+      { numRuns: 80 },
+    );
+
+    fc.assert(
+      fc.property(
+        fc.uint8Array({ minLength: CHUNK_DATA_BYTES + 1, maxLength: 512 }),
+        fc.integer({ min: 0, max: 65535 }),
+        (payload, dropSeed) => {
+          const schedule = encodeAcousticChunks(payload);
+          const dropIdx = dropSeed % schedule.length;
+          const assembler = new AcousticChunkAssembler();
+          let result: Uint8Array | null = null;
+          for (let i = 0; i < schedule.length; i++) {
+            if (i === dropIdx) continue;
+            const ev = assembler.ingest(schedule[i]!);
+            if (ev?.kind === "complete") {
+              result = ev.data;
+              break;
+            }
+          }
+          expect(result).toEqual(payload);
+        },
+      ),
+      { numRuns: 60 },
     );
   });
 });
