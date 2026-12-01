@@ -1,11 +1,13 @@
 import type { GGWaveModule, GGWaveParameters, GGWaveProtocolIdMap } from "@vpalmisano/ggwave";
 import { describe, expect, it, vi } from "vitest";
 import {
+  ACK_FRAME_BYTES,
   MIN_RX_CHUNK_SAMPLES,
   SHORT_FRAME_BYTES,
   STD_FRAME_BYTES,
   UltrasonicReceiver,
   UltrasonicTransmitter,
+  computeAcousticAckTag,
   encodeSingleAcousticFrame,
   type DecodedAcousticFrame,
 } from "../../../src/core/acoustic";
@@ -230,8 +232,12 @@ describe("acoustic/modem", () => {
     }
     expect(decoded.length).toBe(4);
     expect(onFrame).toHaveBeenCalledTimes(4);
-    expect(decoded[0]?.payload).toEqual(new Uint8Array([0x41, 0x42, 0x43]));
-    expect(decoded[1]?.payload).toEqual(new Uint8Array([0x41, 0x42, 0x44]));
+    const first = decoded[0];
+    const second = decoded[1];
+    expect(first?.kind).toBe("single");
+    expect(second?.kind).toBe("single");
+    if (first?.kind === "single") expect(first.payload).toEqual(new Uint8Array([0x41, 0x42, 0x43]));
+    if (second?.kind === "single") expect(second.payload).toEqual(new Uint8Array([0x41, 0x42, 0x44]));
     expect(decoded[2]?.frameBytes).toBe(STD_FRAME_BYTES);
     expect(decoded[3]?.frameBytes).toBe(STD_FRAME_BYTES);
 
@@ -309,6 +315,31 @@ describe("acoustic/modem", () => {
       } finally {
         rx.dispose();
       }
+    }
+  });
+
+  it("allocates a single lightweight slot for 4-byte silent ACK listening and round-trips real ggwave ACKs", async () => {
+    const tx = await UltrasonicTransmitter.create({ sampleRate: 48_000, profile: "ultra-silent" });
+    const rx = await UltrasonicReceiver.create({
+      sampleRate: 48_000,
+      profiles: ["ultra-silent"],
+      frameSizes: [ACK_FRAME_BYTES],
+    });
+    try {
+      expect(rx.activeSlotCount).toBe(1);
+      const ackTag = computeAcousticAckTag(new TextEncoder().encode("https://sonicdrop.app/ack"));
+      const pcm = tx.encodeFrame({ kind: "ack", ackTag });
+      // 4 B + 4 B ECC = 8 B -> 2 * 8 * 3 * 1024 / 48000 = 1.024 s
+      expect(pcm.length / 48_000).toBeCloseTo(1.024, 2);
+
+      const out = [...rx.feed(new Float32Array(2048)), ...rx.feed(pcm), ...rx.flush()];
+      expect(out).toContainEqual({
+        kind: "ack",
+        frameBytes: ACK_FRAME_BYTES,
+        ackTag,
+      });
+    } finally {
+      rx.dispose();
     }
   });
 });

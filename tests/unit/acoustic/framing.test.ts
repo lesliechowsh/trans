@@ -2,6 +2,8 @@ import CRC32 from "crc-32";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
+  ACK_FRAME_BYTES,
+  ACK_FRAME_MAGIC,
   AcousticChunkAssembler,
   AcousticPartReassembler,
   CHUNK_DATA_BYTES,
@@ -25,8 +27,11 @@ import {
   STD_SINGLE_MAGIC,
   STD_SINGLE_MAX_PAYLOAD,
   STD_TEXT_MAGIC,
+  computeAcousticAckTag,
+  decodeAcousticAckFrame,
   decodeAcousticFrame,
   decodeAcousticPartFrame,
+  encodeAcousticAckFrame,
   encodeAcousticChunks,
   encodeAcousticFrame,
   encodeCompactTextFrame,
@@ -374,6 +379,66 @@ describe("acoustic/framing", () => {
     }
   });
 
+  it("encodes, validates, and decodes 4-byte silent half-duplex ACK frames", () => {
+    const tagA = computeAcousticAckTag(new TextEncoder().encode("https://sonicdrop.app/r/1"));
+    const tagB = computeAcousticAckTag(new TextEncoder().encode("https://sonicdrop.app/r/2"));
+    expect(tagA).toBeGreaterThanOrEqual(0);
+    expect(tagA).toBeLessThanOrEqual(0xffff);
+    expect(tagA).toBe(computeAcousticAckTag(new TextEncoder().encode("https://sonicdrop.app/r/1")));
+    expect(tagA).not.toBe(tagB);
+
+    const wire = encodeAcousticFrame({ kind: "ack", ackTag: tagA });
+    expect(wire.length).toBe(ACK_FRAME_BYTES);
+    expect(wire[0]).toBe(ACK_FRAME_MAGIC);
+    expect(splitAcousticWireFrames(wire)).toEqual([wire]);
+
+    expect(decodeAcousticAckFrame(wire)).toEqual({
+      kind: "ack",
+      frameBytes: ACK_FRAME_BYTES,
+      ackTag: tagA,
+    });
+    expect(decodeAcousticFrame(wire)).toEqual({
+      kind: "ack",
+      frameBytes: ACK_FRAME_BYTES,
+      ackTag: tagA,
+    });
+
+    // Reject out-of-range / non-integer ACK tags
+    expect(() => encodeAcousticAckFrame(-1)).toThrow(RangeError);
+    expect(() => encodeAcousticAckFrame(0x10000)).toThrow(RangeError);
+    expect(() => encodeAcousticAckFrame(12.5)).toThrow(RangeError);
+
+    // Reject wrong length, wrong magic, and every single-bit flip (CRC8 guard)
+    expect(decodeAcousticAckFrame(new Uint8Array(3))).toBeNull();
+    expect(decodeAcousticAckFrame(new Uint8Array(5))).toBeNull();
+    const wrongMagic = wire.slice();
+    wrongMagic[0] = 0x42;
+    expect(decodeAcousticAckFrame(wrongMagic)).toBeNull();
+    expect(decodeAcousticFrame(wrongMagic)).toBeNull();
+
+    for (let byteIdx = 0; byteIdx < wire.length; byteIdx++) {
+      for (let bit = 0; bit < 8; bit++) {
+        const flipped = wire.slice();
+        flipped[byteIdx] = flipped[byteIdx]! ^ (1 << bit);
+        expect(decodeAcousticAckFrame(flipped)).toBeNull();
+        expect(decodeAcousticFrame(flipped)).toBeNull();
+      }
+    }
+
+    fc.assert(
+      fc.property(fc.integer({ min: 0, max: 0xffff }), (ackTag) => {
+        const encoded = encodeAcousticAckFrame(ackTag);
+        expect(encoded.length).toBe(ACK_FRAME_BYTES);
+        expect(decodeAcousticFrame(encoded)).toEqual({
+          kind: "ack",
+          frameBytes: ACK_FRAME_BYTES,
+          ackTag,
+        });
+      }),
+      { numRuns: 100 },
+    );
+  });
+
   it("satisfies lossless round-trip property across arbitrary single, fountain, compact-text, and chunk+XOR payloads", () => {
     fc.assert(
       fc.property(
@@ -401,7 +466,9 @@ describe("acoustic/framing", () => {
           const decoded = decodeAcousticFrame(encoded);
           expect(decoded).not.toBeNull();
           expect(decoded?.kind).toBe("fountain");
-          expect(decoded?.payload).toEqual(packet);
+          if (decoded?.kind === "fountain") {
+            expect(decoded.payload).toEqual(packet);
+          }
         },
       ),
       { numRuns: 80 },

@@ -406,6 +406,14 @@ async function run() {
         Boolean(document.querySelector("[data-testid=qr-canvas]")),
       );
       assert(!qrAppeared, "clicking 声音发送 unexpectedly rendered a QR code");
+      const previewText = await page.evaluate(() => {
+        const el = document.querySelector("[data-testid=sending-preview]");
+        return el && el.getClientRects().length > 0 ? el.textContent?.trim() ?? "" : "";
+      });
+      assert(
+        previewText.includes("auto-sound-check"),
+        `sending-preview missing active ultrasonic text: "${previewText}"`,
+      );
       await assertNoTechJargon(page, "send-tab-acoustic-active");
       await stopActiveSend(page);
       return "auto 60 B URL started ultrasonic send (no QR, no audible preflight) and stopped cleanly";
@@ -440,11 +448,20 @@ async function run() {
         undefined,
         { timeout: SEND_PROGRESS_TIMEOUT_MS },
       );
+      const staticPreview = await page.evaluate(() => {
+        const el = document.querySelector("[data-testid=sending-preview]");
+        return el && el.getClientRects().length > 0 ? el.textContent?.trim() ?? "" : "";
+      });
+      assert(
+        staticPreview.includes("prod-static"),
+        `sending-preview missing active static QR text: "${staticPreview}"`,
+      );
       await assertNoTechJargon(page, "send-tab-optical-static");
       await stopActiveSend(page);
 
       // High-entropy incompressible payload (> 1500 B) forces multi-frame RaptorQ Fountain QR.
-      await page.fill("[data-testid=send-textarea]", makeIncompressibleText(1800));
+      const highEntropy = makeIncompressibleText(1800);
+      await page.fill("[data-testid=send-textarea]", highEntropy);
       await scrollToTestId(page, "btn-send");
       await page.click("[data-testid=btn-send]", { label: "start fountain optical send" });
       await page.waitForFunction(
@@ -461,6 +478,14 @@ async function run() {
         },
         undefined,
         { timeout: SEND_PROGRESS_TIMEOUT_MS },
+      );
+      const fountainPreview = await page.evaluate(() => {
+        const el = document.querySelector("[data-testid=sending-preview]");
+        return el && el.getClientRects().length > 0 ? el.textContent?.trim() ?? "" : "";
+      });
+      assert(
+        fountainPreview.includes(highEntropy.slice(0, 24)),
+        `sending-preview missing active fountain QR text: "${fountainPreview.slice(0, 80)}"`,
       );
       await assertNoTechJargon(page, "send-tab-optical-fountain");
       const fountainProgress = await page.evaluate(

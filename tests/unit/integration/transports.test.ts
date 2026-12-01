@@ -3,11 +3,13 @@ import { resolve } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { prepareZXingModule, readBarcodes } from "zxing-wasm/reader";
 import {
+  ACK_FRAME_BYTES,
   AcousticChunkAssembler,
   SHORT_FRAME_BYTES,
   STD_FRAME_BYTES,
   UltrasonicReceiver,
   UltrasonicTransmitter,
+  computeAcousticAckTag,
   encodeAcousticChunks,
   encodeCompactTextFrame,
   encodeFountainAcousticFrame,
@@ -99,7 +101,9 @@ describe("End-to-end ultrasonic transport (pipeline + framing + ggwave + RaptorQ
       const frames = [...rx.feed(pcm), ...rx.flush()];
       expect(frames.length).toBe(1);
       expect(frames[0]!.kind).toBe("single");
-      expect(utf8Decode(frames[0]!.payload)).toBe(rawUrl);
+      if (frames[0]!.kind === "single") {
+        expect(utf8Decode(frames[0]!.payload)).toBe(rawUrl);
+      }
     } finally {
       rx.dispose();
     }
@@ -191,6 +195,74 @@ describe("End-to-end ultrasonic transport (pipeline + framing + ggwave + RaptorQ
     expect(unpacked.sha256).toBe(packed.sha256);
   }, 60_000);
 
+  it("completes a full half-duplex 4-byte (1.024 s) silent acoustic ACK round-trip (<= -70 dBc)", async () => {
+    const url = "https://sonicdrop.app/s/ack1";
+    const rawBytes = utf8Encode(url);
+    expect(rawBytes.length).toBe(28);
+    const expectedTag = computeAcousticAckTag(rawBytes);
+
+    const { data: payload, compression } = smartCompress(rawBytes, { mime: "text/plain" });
+    const dataFrame = encodeCompactTextFrame(payload, compression === "deflate");
+
+    const senderTx = await UltrasonicTransmitter.create({
+      profile: "ultra-silent",
+      sampleRate: SAMPLE_RATE,
+    });
+    const dataPcm = senderTx.encodeRawFrame(dataFrame);
+
+    // Receiver decodes data burst, computes ACK tag, and emits a 4-byte silent ACK.
+    const receiverRx = await UltrasonicReceiver.create({
+      sampleRate: SAMPLE_RATE,
+      profiles: ["ultra-silent"],
+      frameSizes: [STD_FRAME_BYTES],
+    });
+    let receivedTag = -1;
+    try {
+      const decoded = [...receiverRx.feed(dataPcm), ...receiverRx.flush()];
+      expect(decoded).toHaveLength(1);
+      expect(decoded[0]!.kind).toBe("compact-text");
+      if (decoded[0]!.kind === "compact-text") {
+        const restored = decoded[0]!.compressed
+          ? safeInflate(decoded[0]!.payload)
+          : decoded[0]!.payload;
+        expect(utf8Decode(restored)).toBe(url);
+        receivedTag = computeAcousticAckTag(restored);
+      }
+    } finally {
+      receiverRx.dispose();
+    }
+    expect(receivedTag).toBe(expectedTag);
+
+    const receiverTx = await UltrasonicTransmitter.create({
+      profile: "ultra-silent",
+      sampleRate: SAMPLE_RATE,
+    });
+    const ackPcm = receiverTx.encodeFrame({ kind: "ack", ackTag: receivedTag });
+    expect(ackPcm.length / SAMPLE_RATE).toBeCloseTo(1.024, 2);
+    expect(measureAudibleLeakageDb(ackPcm, SAMPLE_RATE, 17_500).leakageDbc).toBeLessThanOrEqual(
+      -70,
+    );
+
+    // Sender listens in 1-slot ACK-only RX mode and confirms exact matching ackTag.
+    const senderAckRx = await UltrasonicReceiver.create({
+      sampleRate: SAMPLE_RATE,
+      profiles: ["ultra-silent"],
+      frameSizes: [ACK_FRAME_BYTES],
+    });
+    expect(senderAckRx.activeSlotCount).toBe(1);
+    try {
+      const ackFrames = [...senderAckRx.feed(ackPcm), ...senderAckRx.flush()];
+      expect(ackFrames).toHaveLength(1);
+      expect(ackFrames[0]).toEqual({
+        kind: "ack",
+        frameBytes: ACK_FRAME_BYTES,
+        ackTag: expectedTag,
+      });
+    } finally {
+      senderAckRx.dispose();
+    }
+  });
+
   it("transfers a packed v3 URL envelope (<= 110 B) in a 2×64 B ultrasonic frame pair", async () => {
     const url = "https://sd.io/ok";
     const packed = await packPayload(
@@ -220,9 +292,11 @@ describe("End-to-end ultrasonic transport (pipeline + framing + ggwave + RaptorQ
       const frames = [...rx.feed(pcm), ...rx.flush()];
       expect(frames.length).toBe(1);
       expect(frames[0]!.kind).toBe("single");
-      const decoded = await unpackPayload(frames[0]!.payload);
-      expect(decoded.text).toBe(url);
-      expect(decoded.sha256).toBe(packed.sha256);
+      if (frames[0]!.kind === "single") {
+        const decoded = await unpackPayload(frames[0]!.payload);
+        expect(decoded.text).toBe(url);
+        expect(decoded.sha256).toBe(packed.sha256);
+      }
     } finally {
       rx.dispose();
     }

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  ACK_FRAME_BYTES,
   ALL_ACOUSTIC_PROFILE_IDS,
   AcousticChunkAssembler,
   DEFAULT_LINEAR_CEILING,
@@ -7,6 +8,7 @@ import {
   STD_FRAME_BYTES,
   UltrasonicReceiver,
   UltrasonicTransmitter,
+  computeAcousticAckTag,
   encodeAcousticChunks,
   measureAudibleLeakageDb,
   measureBoundaryDiscontinuity,
@@ -197,6 +199,36 @@ describe("acoustic/inaudibility CI gate", () => {
         }
       }
       expect(recovered).toEqual(longPayload);
+
+      // 3. 4-byte (1.024 s) silent half-duplex ACK passes <= -70 dBc AND decodes through +30 dB fan noise!
+      const ackTag = computeAcousticAckTag(urlBytes);
+      const ackClean = tx.encodeFrame({ kind: "ack", ackTag });
+      const ackLeak = measureAudibleLeakageDb(ackClean, sr, 17_500, 18_000, 21_000);
+      expect(ackLeak.leakageDbc).toBeLessThanOrEqual(-70);
+      const ackBoundary = measureBoundaryDiscontinuity(ackClean, sr);
+      expect(ackBoundary.onsetJump).toBeLessThan(1e-3);
+      expect(ackBoundary.offsetJump).toBeLessThan(1e-3);
+
+      const ackRx = await UltrasonicReceiver.create({
+        sampleRate: sr,
+        profiles: ["ultra-silent"],
+        frameSizes: [ACK_FRAME_BYTES],
+      });
+      try {
+        const noisyAck = addComputerFanNoise(ackClean, 0.03);
+        const ackDecoded = [
+          ...ackRx.feed(new Float32Array(2048)),
+          ...ackRx.feed(noisyAck),
+          ...ackRx.flush(),
+        ];
+        expect(ackDecoded).toContainEqual({
+          kind: "ack",
+          frameBytes: ACK_FRAME_BYTES,
+          ackTag,
+        });
+      } finally {
+        ackRx.dispose();
+      }
     } finally {
       rx.dispose();
     }

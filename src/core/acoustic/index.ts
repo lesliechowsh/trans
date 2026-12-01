@@ -37,6 +37,8 @@ export {
 } from "./conditioning";
 
 export {
+  ACK_FRAME_BYTES,
+  ACK_FRAME_MAGIC,
   AcousticChunkAssembler,
   AcousticPartReassembler,
   CHUNK_DATA_BYTES,
@@ -61,8 +63,11 @@ export {
   STD_SINGLE_MAGIC,
   STD_SINGLE_MAX_PAYLOAD,
   STD_TEXT_MAGIC,
+  computeAcousticAckTag,
+  decodeAcousticAckFrame,
   decodeAcousticFrame,
   decodeAcousticPartFrame,
+  encodeAcousticAckFrame,
   encodeAcousticChunks,
   encodeAcousticFrame,
   encodeCompactTextFrame,

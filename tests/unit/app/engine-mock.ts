@@ -121,6 +121,7 @@ export const engineMock = {
   unpackIncomingEnvelope: vi.fn(),
   startAcousticSend: vi.fn(),
   startAcousticReceive: vi.fn(),
+  emitAcousticAck: vi.fn(),
   startOpticalSend: vi.fn(),
   startOpticalReceive: vi.fn(),
   runAcousticLoopback: vi.fn(),
@@ -174,6 +175,7 @@ export function resetEngineMock(): void {
   engineMock.startAcousticReceive
     .mockReset()
     .mockImplementation(async () => makeAcousticReceiveController());
+  engineMock.emitAcousticAck.mockReset().mockResolvedValue(undefined);
   engineMock.startOpticalSend
     .mockReset()
     .mockImplementation(async () => makeOpticalSendController());

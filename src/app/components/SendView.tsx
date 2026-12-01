@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowRightLeft,
+  CheckCircle2,
   ClipboardPaste,
   FilePlus2,
   FolderArchive,
@@ -32,13 +33,16 @@ import type {
   OpticalSendController,
   OpticalTxProgress,
   PreparedSendPayload,
+  TextSubkind,
   TransportKind,
 } from "../types";
+import { useObjectUrl } from "../useObjectUrl";
 import {
   ACOUSTIC_AUTO_BYTES,
   ACOUSTIC_MAX_BYTES,
   COMPRESS_THRESHOLD_BYTES,
   MAX_MESSAGE_BYTES,
+  bytesToBlob,
   formatBytes,
   kindLabel,
   subkindLabel,
@@ -54,6 +58,103 @@ interface SelectedBinaryDraft {
   readonly compressedImage?: boolean;
   readonly data?: Uint8Array;
   readonly files?: readonly BundleFileInput[];
+}
+
+interface SendingPreviewProps {
+  readonly text: string;
+  readonly subkind: TextSubkind | null;
+  readonly binary: SelectedBinaryDraft | null;
+  readonly encrypted: boolean;
+  readonly bytes: number;
+}
+
+const PREVIEW_EXPAND_THRESHOLD = 90;
+
+function SendingPreview({ text, subkind, binary, encrypted, bytes }: SendingPreviewProps) {
+  const [expanded, setExpanded] = useState(false);
+
+  const imageBlob = useMemo(() => {
+    if (binary?.kind === "image" && binary.data) {
+      return bytesToBlob(binary.data, binary.mime);
+    }
+    return undefined;
+  }, [binary]);
+  const imageUrl = useObjectUrl(imageBlob);
+
+  if (binary) {
+    return (
+      <div
+        data-testid="sending-preview"
+        className="flex w-full items-center gap-3 rounded-2xl border border-white/8 bg-[#050e1a]/55 px-3.5 py-2.5 text-left"
+      >
+        {binary.kind === "image" && imageUrl ? (
+          <img
+            src={imageUrl}
+            alt={binary.name}
+            className="h-12 w-12 shrink-0 rounded-xl border border-white/10 object-cover"
+          />
+        ) : (
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/6 text-beacon">
+            {binary.kind === "bundle" ? (
+              <FolderArchive className="h-5 w-5" aria-hidden="true" />
+            ) : (
+              <KindIcon kind={binary.kind} className="h-5 w-5" />
+            )}
+          </div>
+        )}
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5">
+            <p className="truncate text-xs font-semibold text-ink">{binary.name}</p>
+            {encrypted ? (
+              <Lock className="h-3 w-3 shrink-0 text-sonic" aria-label="已加密" />
+            ) : null}
+          </div>
+          <p className="mt-0.5 text-[11px] tabular text-muted">
+            {kindLabel(binary.kind)} · {formatBytes(binary.size)}
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  const label = subkind && subkind !== "text" ? subkindLabel(subkind) : "文字";
+  const canToggleExpand = text.length > PREVIEW_EXPAND_THRESHOLD;
+
+  return (
+    <div
+      data-testid="sending-preview"
+      className="w-full rounded-2xl border border-white/8 bg-[#050e1a]/55 px-3.5 py-2.5 text-left"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 text-[11px] text-muted">
+          <KindIcon kind="text" className="h-3.5 w-3.5 text-sonic-soft" />
+          <span className="font-medium text-ink/85">{label}</span>
+          <span>·</span>
+          <span className="tabular">{formatBytes(bytes)}</span>
+          {encrypted ? (
+            <Lock className="h-3 w-3 text-sonic" aria-label="已加密" />
+          ) : null}
+        </div>
+        {canToggleExpand ? (
+          <button
+            type="button"
+            onClick={() => setExpanded((v) => !v)}
+            className="text-[11px] font-medium text-sonic-soft hover:underline"
+          >
+            {expanded ? "收起" : "展开"}
+          </button>
+        ) : null}
+      </div>
+      <p
+        className={clsx(
+          "mt-1.5 break-all whitespace-pre-wrap text-xs leading-relaxed text-ink/90",
+          !expanded && "line-clamp-3",
+        )}
+      >
+        {text}
+      </p>
+    </div>
+  );
 }
 
 const WAVE_BAR_DELAYS = [
@@ -81,6 +182,7 @@ export function SendView() {
 
   const [preparing, setPreparing] = useState(false);
   const [activeTransport, setActiveTransport] = useState<TransportKind | null>(null);
+  const [acknowledged, setAcknowledged] = useState(false);
   const [paused, setPaused] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -106,7 +208,8 @@ export function SendView() {
     return textBytes;
   }, [binaryDraft, textBytes]);
 
-  const isPlainUnencrypted = binaryDraft === null && !(encryptOpen && passphrase.length > 0);
+  const isEncrypted = encryptOpen && passphrase.length > 0;
+  const isPlainUnencrypted = binaryDraft === null && !isEncrypted;
   const acousticTooLarge = isPlainUnencrypted
     ? textBytes > ACOUSTIC_MAX_BYTES
     : estimatedBytes + 96 > ACOUSTIC_MAX_BYTES;
@@ -138,6 +241,7 @@ export function SendView() {
     opticalCtrlRef.current = null;
     pendingOpticalRef.current = null;
     setActiveTransport(null);
+    setAcknowledged(false);
     setPaused(false);
     setFullscreenQr(false);
     if (hadAcoustic) {
@@ -170,11 +274,13 @@ export function SendView() {
       const canvas = qrCanvasRef.current;
       if (!canvas) {
         pendingOpticalRef.current = payload;
+        setAcknowledged(false);
         setActiveTransport("optical");
         return;
       }
       pendingOpticalRef.current = null;
       setError(null);
+      setAcknowledged(false);
       setOpticalProgress(null);
       try {
         const ctrl = await engine.startOpticalSend(canvas, payload, {
@@ -210,17 +316,26 @@ export function SendView() {
   const launchAcoustic = useCallback(
     async (payload: PreparedSendPayload) => {
       setError(null);
+      setAcknowledged(false);
       setAcousticProgress(null);
       pauseAcousticReceiveForPlayback();
       try {
         const ctrl = await engine.startAcousticSend(payload, {
           onProgress: (p) => setAcousticProgress(p),
+          onAcknowledged: () => {
+            acousticCtrlRef.current = null;
+            setActiveTransport(null);
+            setPaused(false);
+            setAcknowledged(true);
+            resumeAcousticReceiveAfterPlayback();
+            pushToast("对方已收到", "success");
+          },
           onEnded: () => {
             acousticCtrlRef.current = null;
             setActiveTransport(null);
             setPaused(false);
             resumeAcousticReceiveAfterPlayback();
-            pushToast("发送已完成", "success");
+            pushToast("本轮发送已结束", "info");
           },
           onError: (msg) => {
             acousticCtrlRef.current = null;
@@ -341,6 +456,7 @@ export function SendView() {
       const text = clipboard.getData("text/plain");
       if (text) {
         event.preventDefault();
+        setAcknowledged(false);
         setBinaryDraft(null);
         setDraftText(text);
         pushToast("已从剪贴板粘贴", "success");
@@ -476,6 +592,7 @@ export function SendView() {
     try {
       const clipText = await navigator.clipboard?.readText?.();
       if (clipText) {
+        setAcknowledged(false);
         setBinaryDraft(null);
         setDraftText(clipText);
         pushToast("已粘贴剪贴板文字", "success");
@@ -529,6 +646,7 @@ export function SendView() {
 
   const clearDraft = () => {
     stopActive();
+    setAcknowledged(false);
     setDraftText("");
     setBinaryDraft(null);
     setSendChannel("auto");
@@ -538,6 +656,17 @@ export function SendView() {
     }
     setError(null);
   };
+
+  const previewText = draftText || prepared?.textPreview || "";
+  const previewSubkind = textSubkind ?? prepared?.subkind ?? null;
+  const previewBytes =
+    binaryDraft?.size ??
+    (previewText ? new TextEncoder().encode(previewText).byteLength : prepared?.metadata.originalBytes ?? 0);
+
+  const acousticRoundNumber = (acousticProgress?.cycle ?? 0) + 1;
+  const waitingForAck = acousticProgress?.phase === "waiting-ack";
+  const roundDuration = Math.max(acousticProgress?.roundDurationSec ?? acousticProgress?.estimatedSec ?? 1, 0.5);
+  const roundElapsed = acousticProgress?.roundElapsedSec ?? acousticProgress?.elapsedSec ?? 0;
 
   return (
     <div
@@ -569,8 +698,39 @@ export function SendView() {
         </div>
       ) : null}
 
-      {/* STATE A: Clean Composer (NO pre-send QR canvas!) */}
-      {activeTransport === null ? (
+      {/* STATE C: Confirmed Delivered via Silent ACK */}
+      {activeTransport === null && acknowledged ? (
+        <section
+          data-testid="send-acknowledged"
+          className="glass flex flex-col items-center gap-4 rounded-3xl border border-emerald-400/30 p-6 text-center"
+        >
+          <div className="flex h-16 w-16 items-center justify-center rounded-full border border-emerald-400/40 bg-emerald-400/15 text-emerald-300 shadow-[0_0_40px_-8px_rgba(52,211,153,0.6)]">
+            <CheckCircle2 className="h-8 w-8" aria-hidden="true" />
+          </div>
+          <div>
+            <h2 className="text-lg font-semibold text-emerald-200">对方已收到</h2>
+            <p className="mt-1 text-xs text-muted">已收到对方确认，本次声音发送已自动停止</p>
+          </div>
+
+          <SendingPreview
+            text={previewText}
+            subkind={previewSubkind}
+            binary={binaryDraft}
+            encrypted={isEncrypted}
+            bytes={previewBytes}
+          />
+
+          <button
+            type="button"
+            data-testid="btn-send-next"
+            onClick={clearDraft}
+            className="btn-primary h-12 w-full px-5 text-sm"
+          >
+            继续发送下一条
+          </button>
+        </section>
+      ) : activeTransport === null ? (
+        /* STATE A: Clean Composer (NO pre-send QR canvas!) */
         <section className="glass flex flex-col gap-4 rounded-3xl p-5">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -843,6 +1003,18 @@ export function SendView() {
             </button>
           </div>
 
+          {!fullscreenQr ? (
+            <div className="w-full max-w-md">
+              <SendingPreview
+                text={previewText}
+                subkind={previewSubkind}
+                binary={binaryDraft}
+                encrypted={isEncrypted}
+                bytes={previewBytes}
+              />
+            </div>
+          ) : null}
+
           <div
             className={clsx(
               "qr-card mx-auto w-full",
@@ -915,9 +1087,19 @@ export function SendView() {
       ) : (
         /* STATE B2: Active Silent Acoustic Sending Card */
         <section className="glass flex flex-col items-center gap-4 rounded-3xl p-6">
-          <StatusPill tone="live">静音发送中</StatusPill>
+          <StatusPill tone="live">
+            {waitingForAck ? "等待对方确认" : "静音发送中"}
+          </StatusPill>
 
-          <div className="flex w-full flex-col items-center justify-center rounded-2xl border border-white/8 bg-[#050e1a]/65 px-4 py-7">
+          <SendingPreview
+            text={previewText}
+            subkind={previewSubkind}
+            binary={binaryDraft}
+            encrypted={isEncrypted}
+            bytes={previewBytes}
+          />
+
+          <div className="flex w-full flex-col items-center justify-center rounded-2xl border border-white/8 bg-[#050e1a]/65 px-4 py-6">
             <div className="waveform w-full max-w-xs" data-active="true" aria-hidden="true">
               {WAVE_BAR_DELAYS.map((delay, idx) => (
                 <span
@@ -934,15 +1116,20 @@ export function SendView() {
             aria-live="polite"
             className="w-full rounded-2xl border border-white/8 bg-[#050e1a]/55 px-3.5 py-2.5 text-center text-xs tabular text-muted"
           >
-            <p className="text-ink/90">正在静音发送，请靠近另一台设备</p>
-            {acousticProgress ? (
-              <ProgressBar
-                className="mt-2.5"
-                value={acousticProgress.elapsedSec}
-                max={Math.max(acousticProgress.estimatedSec, 1)}
-                label="发送进度"
-              />
-            ) : null}
+            <p className="font-medium text-ink/90">
+              {waitingForAck
+                ? "正在等待对方确认…"
+                : `正在静音发送 · 第 ${acousticRoundNumber} 轮`}
+            </p>
+            <ProgressBar
+              className="mt-2.5"
+              value={waitingForAck ? roundDuration : roundElapsed}
+              max={roundDuration}
+              label="本轮发送进度"
+            />
+            <p className="mt-2 text-[11px] text-muted">
+              靠近另一台设备即可自动接收 · 收到后会自动停止或手动停止
+            </p>
           </div>
 
           <div className="flex w-full gap-2">

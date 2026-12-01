@@ -107,6 +107,15 @@ export const MUTANTS = [
     description:
       "AcousticChunkAssembler skips iterative XOR parity recovery, leaving dropped chunks unrecovered",
   },
+  {
+    id: "acoustic-ack-crc8-bypassed",
+    file: "src/core/acoustic/framing.ts",
+    find: "  if (raw[3] !== expectedCrc8) {\n    return null;\n  }",
+    replace: "  if (raw[3] !== expectedCrc8) { /* mutant: 4-byte ACK CRC8 bypassed */ }",
+    tests: ["tests/unit/acoustic/framing.test.ts"],
+    description:
+      "decodeAcousticAckFrame accepts corrupted 4-byte ACK frames whose CRC8 checksum fails",
+  },
 
   /* ------------------------------------------------------------------ *
    * Optical Base45, SD2 framing & density invariants (4)

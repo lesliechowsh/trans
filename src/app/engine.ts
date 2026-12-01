@@ -4,7 +4,8 @@
  * Coordinates:
  *  - Payload pipeline (`packPayload`, `unpackPayload`, `inspectEnvelope`, `adviseTransport`)
  *  - Zero-stall ultrasonic TX/RX (`acoustic.worker.ts`, `MicCapture`, `SoundPlayer`,
- *    compact-text fast-path + self-contained chunk/XOR reassembly + silent background diagnosis)
+ *    compact-text fast-path + self-contained chunk/XOR reassembly + 1 s silent half-duplex ACK
+ *    + silent background diagnosis)
  *  - High-speed optical QR TX/RX (`OpticalTransmitter`, `OpticalScanner`, `camera`, `WakeLockManager`, `FountainAssembler`)
  *  - Self-test loopbacks (`runAcousticLoopback`, `runOpticalLoopback`)
  */
@@ -14,6 +15,7 @@ import readerWasmUrl from "zxing-wasm/reader/zxing_reader.wasm?url";
 // Vendored: upstream defaults its worker loader to a jsDelivr CDN, which breaks offline PWA.
 import imageCompression from "../vendor/browser-image-compression.js";
 import {
+  ACK_FRAME_BYTES,
   ACOUSTIC_PROFILES,
   AcousticChunkAssembler,
   COMPACT_TEXT_MAX_BYTES,
@@ -24,6 +26,7 @@ import {
   UltrasonicReceiver,
   UltrasonicTransmitter,
   clampSafeVolume,
+  computeAcousticAckTag,
   encodeAcousticChunks,
   estimateDurationSec,
   measureAudibleLeakageDb,
@@ -102,6 +105,7 @@ import {
   MAX_MESSAGE_BYTES,
   formatCameraError,
   formatMicError,
+  isIosDevice,
   randomId,
 } from "./util";
 
@@ -162,6 +166,21 @@ function nextLocalMsgId(): number {
 
 function yieldToBrowser(): Promise<void> {
   return new Promise((resolve) => globalThis.setTimeout(resolve, 0));
+}
+
+function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      globalThis.clearTimeout(timer);
+      resolve();
+    };
+    const timer = globalThis.setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 let zxingPrepared: Promise<unknown> | null = null;
@@ -280,18 +299,21 @@ export async function unpackIncomingEnvelope(
 }
 
 /* ------------------------------------------------------------------ *
- * Silent Sound TX (off-main-thread acoustic worker -> SoundPlayer)
+ * Silent Sound TX & Half-Duplex 1s ACK (acoustic.worker.ts + SoundPlayer)
  * ------------------------------------------------------------------ */
 
 export interface StartAcousticSendOptions {
   readonly onProgress?: (progress: AcousticTxProgress) => void;
+  readonly onAcknowledged?: () => void;
   readonly onEnded?: () => void;
   readonly onError?: (message: string) => void;
 }
 
 const COMPACT_TEXT_REPEATS = 8;
-const COMPACT_TEXT_GAP_SEC = 0.4;
 const CHUNK_GAP_SEC = 0.25;
+const NO_ACK_ROUND_GAP_MS = 450;
+const ACK_EMIT_DELAY_MS = 150;
+const ACK_LISTEN_WINDOW_MS = 2_000;
 
 function encodeFrameInWorker(
   worker: Worker,
@@ -329,6 +351,206 @@ function encodeFrameInWorker(
   });
 }
 
+/**
+ * Best-effort 1-second silent ACK reply played by the receiver right after
+ * decoding a verified acoustic transfer. Never throws or disrupts receiving.
+ */
+export async function emitAcousticAck(ackTag: number): Promise<void> {
+  let worker: Worker | null = null;
+  try {
+    const profileId = DEFAULT_ACOUSTIC_PROFILE;
+    const profileSpec = ACOUSTIC_PROFILES[profileId];
+    const safeVolume = clampSafeVolume(profileSpec.defaultVolume, profileSpec.defaultVolume);
+    const sampleRate = getPlaybackSampleRate();
+
+    worker = new Worker(new URL("../workers/acoustic.worker.ts", import.meta.url), {
+      type: "module",
+    });
+    const encoded = await encodeFrameInWorker(
+      worker,
+      {
+        sampleRate,
+        profile: profileId,
+        volume: safeVolume,
+        input: { kind: "ack", ackTag },
+        repeats: 1,
+      },
+      1,
+    );
+    worker.terminate();
+    worker = null;
+
+    // Wait briefly so the sender finishes its burst and opens its listen window.
+    await abortableDelay(ACK_EMIT_DELAY_MS);
+
+    const playDurationMs = Math.ceil((encoded.pcm.length / encoded.sampleRate) * 1000);
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const player = new SoundPlayer();
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        globalThis.clearTimeout(safetyTimer);
+        player.stop();
+        resolve();
+      };
+      const safetyTimer = globalThis.setTimeout(done, playDurationMs + 1500);
+      player.play([encoded.pcm], {
+        loop: false,
+        repeats: 1,
+        gapSec: 0,
+        sampleRate: encoded.sampleRate,
+        onEnded: done,
+        onError: done,
+      });
+    });
+  } catch {
+    /* Silent-fail: best-effort ACK must never surface an error. */
+  } finally {
+    if (worker) {
+      try {
+        worker.terminate();
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+}
+
+/**
+ * Check silently whether the sender can listen for a 1-second silent ACK
+ * without EVER triggering a browser microphone permission prompt.
+ */
+async function canListenForAcousticAck(): Promise<boolean> {
+  if (isIosDevice()) return false;
+  if (typeof navigator === "undefined") return false;
+  try {
+    const permissions = navigator.permissions;
+    if (!permissions?.query) return false;
+    const status = await permissions.query({ name: "microphone" as PermissionName });
+    return status.state === "granted";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Open a lightweight 1-slot ACK-only listener for up to `windowMs`.
+ * Always cleans up its mic track and worker cleanly; never throws.
+ */
+async function listenForAcousticAck(
+  expectedAckTag: number,
+  windowMs: number,
+  signal: AbortSignal,
+): Promise<boolean> {
+  if (signal.aborted) return false;
+
+  let worker: Worker | null = null;
+  let capture: MicCapture | null = null;
+  let workerInitialized = false;
+  let settled = false;
+
+  return new Promise<boolean>((resolve) => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const finish = (matched: boolean) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) {
+        globalThis.clearTimeout(timer);
+        timer = null;
+      }
+      signal.removeEventListener("abort", onAbort);
+      const activeCapture = capture;
+      capture = null;
+      const activeWorker = worker;
+      worker = null;
+      if (activeCapture) {
+        void activeCapture.stop().catch(() => undefined);
+      }
+      if (activeWorker) {
+        try {
+          const disposeMsg: AcousticWorkerRequest = { type: "dispose-rx" };
+          activeWorker.postMessage(disposeMsg);
+        } catch {
+          /* ignore */
+        }
+        activeWorker.terminate();
+      }
+      resolve(matched);
+    };
+
+    const onAbort = () => finish(false);
+    signal.addEventListener("abort", onAbort, { once: true });
+
+    try {
+      worker = new Worker(new URL("../workers/acoustic.worker.ts", import.meta.url), {
+        type: "module",
+      });
+    } catch {
+      finish(false);
+      return;
+    }
+
+    worker.onmessage = (event: MessageEvent<AcousticWorkerResponse>) => {
+      if (settled) return;
+      const data = event.data;
+      if (!data) return;
+      if (
+        data.type === "rx-frame" &&
+        data.frame.kind === "ack" &&
+        data.frame.ackTag === expectedAckTag
+      ) {
+        finish(true);
+      }
+    };
+
+    worker.onerror = () => finish(false);
+
+    capture = new MicCapture({
+      onSamples: (samples, sampleRate) => {
+        if (settled || !worker) return;
+        if (!workerInitialized) {
+          workerInitialized = true;
+          const initMsg: AcousticWorkerRequest = {
+            type: "init-rx",
+            sampleRate,
+            profiles: [DEFAULT_ACOUSTIC_PROFILE],
+            frameSizes: [ACK_FRAME_BYTES],
+          };
+          worker.postMessage(initMsg);
+        }
+        const copy = samples.slice();
+        const feedMsg: AcousticWorkerRequest = {
+          type: "feed-pcm",
+          samples: copy,
+        };
+        worker.postMessage(feedMsg, [copy.buffer]);
+      },
+      onError: () => finish(false),
+    });
+
+    timer = globalThis.setTimeout(() => finish(false), windowMs);
+
+    void capture
+      .start()
+      .then(() => {
+        if (settled || !capture || !worker) return;
+        if (!workerInitialized && capture.sampleRate > 0) {
+          workerInitialized = true;
+          const initMsg: AcousticWorkerRequest = {
+            type: "init-rx",
+            sampleRate: capture.sampleRate,
+            profiles: [DEFAULT_ACOUSTIC_PROFILE],
+            frameSizes: [ACK_FRAME_BYTES],
+          };
+          worker.postMessage(initMsg);
+        }
+      })
+      .catch(() => finish(false));
+  });
+}
+
 export async function startAcousticSend(
   prepared: PreparedSendPayload,
   options: StartAcousticSendOptions = {},
@@ -342,6 +564,7 @@ export async function startAcousticSend(
   const frameInputs: AcousticFrameInput[] = [];
   let singleFrame = false;
   let frameBytes: typeof SHORT_FRAME_BYTES | typeof STD_FRAME_BYTES = STD_FRAME_BYTES;
+  let expectedAckTag = computeAcousticAckTag(packed.bytes);
 
   // Ultra-compact zero-fragmentation fast-path for plain unencrypted short text.
   const canUseCompactText =
@@ -363,6 +586,7 @@ export async function startAcousticSend(
       singleFrame = true;
       frameBytes =
         compressed.data.length <= COMPACT_TEXT_SHORT_MAX ? SHORT_FRAME_BYTES : STD_FRAME_BYTES;
+      expectedAckTag = computeAcousticAckTag(rawBytes);
     }
   }
 
@@ -377,6 +601,7 @@ export async function startAcousticSend(
     }
     singleFrame = chunks.length === 1;
     frameBytes = STD_FRAME_BYTES;
+    expectedAckTag = computeAcousticAckTag(packed.bytes);
   }
 
   let worker: Worker;
@@ -412,66 +637,158 @@ export async function startAcousticSend(
     worker.terminate();
   }
 
-  const repeats = singleFrame ? COMPACT_TEXT_REPEATS : undefined;
-  const loop = !singleFrame;
-  const gapSec = singleFrame ? COMPACT_TEXT_GAP_SEC : CHUNK_GAP_SEC;
-  const estimatedSec = estimateDurationSec(
-    profileSpec,
-    frameBytes,
-    singleFrame ? 1 : frameInputs.length,
-    gapSec,
-  );
+  const computedRoundSec =
+    pcmFrames.reduce((sum, frame) => sum + frame.length / effectiveSr, 0) +
+    Math.max(0, pcmFrames.length - 1) * CHUNK_GAP_SEC;
+  const roundDurationSec =
+    computedRoundSec > 0
+      ? computedRoundSec
+      : estimateDurationSec(profileSpec, frameBytes, pcmFrames.length, CHUNK_GAP_SEC);
 
+  const canListenForAck = await canListenForAcousticAck();
   const wakeLock = new WakeLockManager();
   void wakeLock.acquire();
 
-  const player = new SoundPlayer();
   let stopped = false;
+  let isPaused = false;
+  let currentPlayer: SoundPlayer | null = null;
+  const sessionAbort = new AbortController();
+  const startedAt = performance.now();
 
   const releaseWake = () => {
     void wakeLock.release();
   };
 
-  player.play(pcmFrames, {
-    loop,
-    repeats,
-    gapSec,
-    sampleRate: effectiveSr,
-    onProgress: (p) => {
-      if (stopped) return;
-      options.onProgress?.({
-        frameIndex: p.index,
-        frameCount: pcmFrames.length,
-        cycle: p.cycle,
-        totalCycles: repeats ?? null,
-        elapsedSec: p.elapsedSec,
-        estimatedSec,
-        singleFrame,
+  const maxRounds = singleFrame ? COMPACT_TEXT_REPEATS : Infinity;
+  const totalCycles = singleFrame ? COMPACT_TEXT_REPEATS : null;
+
+  const playOneRound = (round: number): Promise<void> =>
+    new Promise<void>((resolve, reject) => {
+      if (stopped) {
+        resolve();
+        return;
+      }
+      const player = new SoundPlayer();
+      currentPlayer = player;
+      if (isPaused) {
+        player.pause();
+      }
+      player.play(pcmFrames, {
+        loop: false,
+        repeats: 1,
+        gapSec: CHUNK_GAP_SEC,
+        sampleRate: effectiveSr,
+        onProgress: (p) => {
+          if (stopped) return;
+          options.onProgress?.({
+            frameIndex: p.index,
+            frameCount: pcmFrames.length,
+            cycle: round,
+            totalCycles,
+            elapsedSec: (performance.now() - startedAt) / 1000,
+            estimatedSec: roundDurationSec,
+            singleFrame,
+            phase: "sending",
+            roundElapsedSec: Math.min(roundDurationSec, p.elapsedSec),
+            roundDurationSec,
+          });
+        },
+        onEnded: () => {
+          if (currentPlayer === player) currentPlayer = null;
+          resolve();
+        },
+        onError: (err) => {
+          if (currentPlayer === player) currentPlayer = null;
+          reject(err);
+        },
       });
-    },
-    onEnded: () => {
+    });
+
+  void (async () => {
+    try {
+      for (let round = 0; round < maxRounds && !stopped; round++) {
+        options.onProgress?.({
+          frameIndex: 0,
+          frameCount: pcmFrames.length,
+          cycle: round,
+          totalCycles,
+          elapsedSec: (performance.now() - startedAt) / 1000,
+          estimatedSec: roundDurationSec,
+          singleFrame,
+          phase: "sending",
+          roundElapsedSec: 0,
+          roundDurationSec,
+        });
+
+        await playOneRound(round);
+        if (stopped) return;
+
+        // If this was the final finite single-frame round, finish cleanly.
+        if (round + 1 >= maxRounds) {
+          stopped = true;
+          releaseWake();
+          options.onEnded?.();
+          return;
+        }
+
+        if (canListenForAck) {
+          options.onProgress?.({
+            frameIndex: pcmFrames.length - 1,
+            frameCount: pcmFrames.length,
+            cycle: round,
+            totalCycles,
+            elapsedSec: (performance.now() - startedAt) / 1000,
+            estimatedSec: roundDurationSec,
+            singleFrame,
+            phase: "waiting-ack",
+            roundElapsedSec: roundDurationSec,
+            roundDurationSec,
+          });
+
+          const acknowledged = await listenForAcousticAck(
+            expectedAckTag,
+            ACK_LISTEN_WINDOW_MS,
+            sessionAbort.signal,
+          );
+          if (stopped) return;
+          if (acknowledged) {
+            stopped = true;
+            releaseWake();
+            options.onAcknowledged?.();
+            return;
+          }
+        } else {
+          await abortableDelay(NO_ACK_ROUND_GAP_MS, sessionAbort.signal);
+          if (stopped) return;
+        }
+      }
+    } catch (error: unknown) {
+      if (stopped) return;
       stopped = true;
       releaseWake();
-      options.onEnded?.();
-    },
-    onError: (err) => {
-      stopped = true;
-      releaseWake();
-      options.onError?.(err.message);
-    },
-  });
+      options.onError?.(error instanceof Error ? error.message : String(error));
+    }
+  })();
 
   return {
-    pause: () => player.pause(),
-    resume: () => player.resume(),
+    pause: () => {
+      isPaused = true;
+      currentPlayer?.pause();
+    },
+    resume: () => {
+      isPaused = false;
+      currentPlayer?.resume();
+    },
     stop: () => {
       if (stopped) return;
       stopped = true;
-      player.stop();
+      sessionAbort.abort();
+      currentPlayer?.stop();
+      currentPlayer = null;
       releaseWake();
     },
     get paused() {
-      return player.paused;
+      return isPaused;
     },
   };
 }
@@ -539,11 +856,16 @@ export async function startAcousticReceive(
       framesSeen += 1;
       const frame = data.frame;
 
+      if (frame.kind === "ack") {
+        return;
+      }
+
       if (frame.kind === "compact-text") {
         try {
           const raw = frame.compressed ? safeInflate(frame.payload) : frame.payload;
           const text = utf8Decode(raw);
           const digest = sha256Hex(raw);
+          const ackTag = computeAcousticAckTag(raw);
           const now = Date.now();
           framesDecoded += 1;
           clearHintOnSuccess();
@@ -573,7 +895,7 @@ export async function startAcousticReceive(
             sha256: digest,
             text,
           };
-          handlers.onPayload?.(payload, nextLocalMsgId());
+          handlers.onPayload?.(payload, nextLocalMsgId(), ackTag);
         } catch {
           framesFailed += 1;
           emitStats();
@@ -592,7 +914,8 @@ export async function startAcousticReceive(
         clearHintOnSuccess();
         emitStats();
         if (res.kind === "complete") {
-          handlers.onEnvelope?.(res.data, res.msgId);
+          const ackTag = computeAcousticAckTag(res.data);
+          handlers.onEnvelope?.(res.data, res.msgId, ackTag);
         } else {
           handlers.onProgress?.({
             msgId: res.msgId,
@@ -607,7 +930,8 @@ export async function startAcousticReceive(
         framesDecoded += 1;
         clearHintOnSuccess();
         emitStats();
-        handlers.onEnvelope?.(frame.payload, nextLocalMsgId());
+        const ackTag = computeAcousticAckTag(frame.payload);
+        handlers.onEnvelope?.(frame.payload, nextLocalMsgId(), ackTag);
         return;
       }
 
@@ -616,7 +940,8 @@ export async function startAcousticReceive(
         framesDecoded += 1;
         clearHintOnSuccess();
         emitStats();
-        handlers.onEnvelope?.(res.data, res.msgId);
+        const ackTag = computeAcousticAckTag(res.data);
+        handlers.onEnvelope?.(res.data, res.msgId, ackTag);
       } else if (res.kind === "progress") {
         framesDecoded += 1;
         clearHintOnSuccess();

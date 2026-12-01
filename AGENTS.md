@@ -17,7 +17,7 @@ Every change must pass **`bun run verify`** (10 automated gates, zero skips):
 | 5 | `artifacts` | `bun run artifacts` | PWA manifest/icons, `sw.js` WASM precache, `pcm-tap.worklet.js`, size budgets, zero CDN origins, `src/vendor/**/*.js` ESM export + zero dangling `sourceMappingURL` |
 | 6 | `dev-e2e` | `bun run e2e:dev` | Live `dev:https` (`HTTPS=1 vite`) browser flows via `ego-browser`: zero-jargon consumer UI & no pre-send placeholder QR, ultrasonic TX, static & multi-frame high-entropy fountain QR, password encryption, loopbacks (`leakageDbc <= -70`), zero console/page/HTTP≥400 errors, zero Vite server log errors, `.verify/e2e-dev.png` |
 | 7 | `e2e` | `bun run e2e` | Production `vite preview` via `ego-browser`: zero-jargon consumer UI & no pre-send placeholder QR, acoustic (`leakageDbc <= -70`) & optical loopbacks, ultrasonic & multi-frame fountain QR TX, CDP network/error checks, mobile `390×844` zero horizontal overflow, `.verify/e2e.png` |
-| 8 | `mutation` | `bun run mutation` | All 25 semantic mutants in `scripts/mutants.mjs` KILLED; whitespace control SURVIVES |
+| 8 | `mutation` | `bun run mutation` | All 26 semantic mutants in `scripts/mutants.mjs` KILLED; whitespace control SURVIVES |
 | 9 | `self-test` | `bun run selftest:verifier` | Proves mutation harness distinguishes weak vs. strong test fixtures |
 | 10 | `shipping` | `scripts/check-shipping-build.mjs` | Rebuilds without `VITE_E2E` and asserts zero `__sonicdrop` in `dist/assets/*.js` |
 
@@ -55,9 +55,10 @@ Every change must pass **`bun run verify`** (10 automated gates, zero skips):
   - Zero-phase 4th-order Butterworth HPF (`fMin - 500 Hz`) + strictly linear peak ceiling `<= 0.35` (`applyUltrasonicHighPass`).
   - Hard CI spectral gate: digital leakage below `17.5 kHz` MUST remain **`<= -70 dBc`** across all 4 profiles (`measureAudibleLeakageDb`).
 - **RX fan-noise & speech immunity**: `UltrasonicReceiver` runs a stateful streaming 4th-order Butterworth HPF at `17.5 kHz` + gentle band-limited RMS soft AGC (`UltrasonicRxFilter`) before `ggwave.decode()` so ambient laptop fans/speech cannot drown out weak room signals.
-- **Zero-stall acoustic framing**:
+- **Zero-stall acoustic framing & half-duplex silent ACK**:
   - Plain short text (`<= 57 B` compressed) travels in **1 single unfragmented frame** (`SHORT_TEXT_MAGIC = 0x55` `32 B` or `STD_TEXT_MAGIC = 0x56` `64 B`).
   - Larger acoustic payloads (`58..512 B`, `ACOUSTIC_HARD_CAP_BYTES = 512`) travel via self-contained `64 B` indexed chunks + XOR parity (`CHUNK_FRAME_MAGIC = 0x43`, `PARITY_FRAME_MAGIC = 0x58`, `AcousticChunkAssembler`) with zero 2-part fragmentation cliff.
+  - **4-byte (`1.024 s`) silent half-duplex ACK**: Receiver emits a 4-byte CRC8-protected ACK (`ACK_FRAME_MAGIC = 0x41`, `ACK_FRAME_BYTES = 4`, `<= -70 dBc` below `17.5 kHz`) carrying the 16-bit `computeAcousticAckTag` upon verified receipt; non-iOS senders with mic permission already granted listen silently in a 2.0 s inter-round quiet gap (zero permission popups) and transition to confirmed delivery (`send-acknowledged`) on match.
 - **NEVER reintroduce audible preflight tones or UI beeps**.
 - **`@vpalmisano/ggwave@0.4.3-2` WASM invariants**:
   - Fixed-length hard ceiling is **`64 B`** (`STD_FRAME_BYTES = 64`; `65..96 B` trap in WASM).
@@ -70,6 +71,7 @@ Every change must pass **`bun run verify`** (10 automated gates, zero skips):
 
 - **No technical jargon or tuning knobs in consumer UI**: Never surface `kHz`, `dBc`, `Base45`, `RaptorQ`, `ZXing`, `WASM`, `AES-256-GCM`, `SHA-256`, `dBFS`, `SNR`, `fps`, `QR v`, frequency/volume/density pickers, or spectrum graphs on the main Send/Receive screens (enforced mechanically by `e2e-dev.mjs` and `e2e-browser.mjs`). Diagnostics live strictly inside the collapsed `advanced-diagnostics` disclosure in Settings.
 - **No pre-send placeholder QR**: Never render `[data-testid=qr-canvas]` on the Send tab before the user actively starts sending (enforced mechanically by `e2e-dev.mjs` and `e2e-browser.mjs`).
+- **Always show sending content preview**: Active Acoustic and Optical sending cards MUST display `[data-testid=sending-preview]` with the current payload summary so the user can always see what is being transmitted (enforced mechanically by `e2e-dev.mjs` and `e2e-browser.mjs`).
 
 ---
 

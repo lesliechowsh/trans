@@ -72,6 +72,33 @@ describe("receive flow", () => {
     await waitFor(() => expect(card).toHaveTextContent("fast-text-123"));
   });
 
+  it("primes audio on listen click and emits silent ACK when ackTag is provided", async () => {
+    const user = userEvent.setup();
+    installClipboardMock();
+    const captured = captureAcousticReceiveHandlers(engineMock);
+
+    render(<App />);
+    await user.click(screen.getByTestId("btn-listen"));
+    expect(engineMock.primeAudio).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(captured.handlers).not.toBeNull());
+
+    act(() => {
+      captured.handlers!.onPayload?.(
+        {
+          metadata: { ...preparedPayload.metadata, name: undefined },
+          data: new TextEncoder().encode("ack-me"),
+          text: "ack-me",
+          sha256: "d".repeat(64),
+        },
+        99,
+        0x1234,
+      );
+    });
+
+    await waitFor(() => expect(engineMock.emitAcousticAck).toHaveBeenCalledWith(0x1234));
+    expect(await screen.findByTestId("incoming-message")).toHaveTextContent("ack-me");
+  });
+
   it("auto-copies text only when user explicitly opts in", async () => {
     const user = userEvent.setup();
     const clip = installClipboardMock({ writeText: vi.fn().mockResolvedValue(undefined) });

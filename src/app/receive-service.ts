@@ -2,9 +2,10 @@
  * Always-on silent sound receiver service living outside React.
  *
  * Keeps microphone listening alive across tab switches (`发送` <-> `接收`),
- * automatically pauses during local playback to prevent self-decoding and
- * iOS Safari VPIO duplex mode, handles both compact-text and chunked envelopes,
- * and surfaces a silent background fallback hint if the mic filters high frequencies.
+ * automatically pauses during local playback (including 1-second silent ACK
+ * replies) to prevent self-decoding and iOS Safari VPIO duplex mode, handles
+ * both compact-text and chunked envelopes, and surfaces a silent background
+ * fallback hint if the mic filters high frequencies.
  */
 
 import * as engine from "./engine";
@@ -24,6 +25,8 @@ let controller: AcousticReceiveController | null = null;
 let pending: Promise<void> | null = null;
 let abort: AbortController | null = null;
 let resumeAfterPlayback = false;
+let ackInFlight = false;
+let ackCancelled = false;
 let lastFailure: string | null = null;
 let healthTimer: number | null = null;
 
@@ -69,6 +72,44 @@ function stopHealthListener(): void {
   stopHealthTimer();
   if (typeof document !== "undefined") {
     document.removeEventListener("visibilitychange", publishHealth);
+  }
+}
+
+async function stopReceiveInternal(fromPause: boolean): Promise<void> {
+  if (!fromPause) {
+    ackCancelled = true;
+    resumeAfterPlayback = false;
+  }
+  stopHealthListener();
+  abort?.abort();
+  abort = null;
+  const active = controller;
+  controller = null;
+  pending = null;
+  const state = useAppStore.getState();
+  state.setListening(false);
+  state.setLevel(0);
+  state.setReceiveStarting(false);
+  state.resetReceiveTelemetry();
+  if (active) await active.stop().catch(() => undefined);
+}
+
+async function sendBestEffortAck(ackTag: number): Promise<void> {
+  if (ackInFlight || !controller) return;
+  ackInFlight = true;
+  ackCancelled = false;
+  resumeAfterPlayback = true;
+  try {
+    await stopReceiveInternal(true);
+    if (ackCancelled) return;
+    await engine.emitAcousticAck(ackTag);
+  } catch {
+    /* Best-effort silent ACK never disrupts receiving. */
+  } finally {
+    ackInFlight = false;
+    if (!ackCancelled) {
+      resumeAcousticReceiveAfterPlayback();
+    }
   }
 }
 
@@ -133,13 +174,19 @@ export async function startAcousticReceiveService(): Promise<void> {
               progress.required,
             );
           },
-          onPayload: (payload, msgId) => {
+          onPayload: (payload, msgId, ackTag) => {
             useAppStore.getState().noteReceivePacket();
             void handleDecodedPayload(payload, "acoustic", msgId);
+            if (ackTag !== undefined && controller !== null) {
+              void sendBestEffortAck(ackTag);
+            }
           },
-          onEnvelope: (envelopeBytes, msgId) => {
+          onEnvelope: (envelopeBytes, msgId, ackTag) => {
             useAppStore.getState().noteReceivePacket();
             void handleCompletedEnvelope(envelopeBytes, "acoustic", msgId);
+            if (ackTag !== undefined && controller !== null) {
+              void sendBestEffortAck(ackTag);
+            }
           },
           onHardwareHint: (hint) => {
             useAppStore.getState().setMicHint(hint);
@@ -191,25 +238,14 @@ export async function startAcousticReceiveService(): Promise<void> {
 }
 
 export async function stopAcousticReceiveService(): Promise<void> {
-  stopHealthListener();
-  abort?.abort();
-  abort = null;
-  const active = controller;
-  controller = null;
-  pending = null;
-  const state = useAppStore.getState();
-  state.setListening(false);
-  state.setLevel(0);
-  state.setReceiveStarting(false);
-  state.resetReceiveTelemetry();
-  if (active) await active.stop().catch(() => undefined);
+  await stopReceiveInternal(false);
 }
 
 /** Pause listening while local speaker plays sound bursts (avoids self-decode & iOS VPIO). */
 export function pauseAcousticReceiveForPlayback(): void {
   if (!controller && !pending && !abort) return;
   resumeAfterPlayback = true;
-  void stopAcousticReceiveService();
+  void stopReceiveInternal(true);
 }
 
 export function resumeAcousticReceiveAfterPlayback(): void {
@@ -237,7 +273,9 @@ export async function maybeAutoStartAcousticReceive(): Promise<void> {
 
 /** Test-only teardown between jsdom runs. */
 export async function resetAcousticReceiveForTests(): Promise<void> {
-  await stopAcousticReceiveService();
+  await stopReceiveInternal(false);
+  ackInFlight = false;
+  ackCancelled = false;
   lastFailure = null;
   resumeAfterPlayback = false;
 }

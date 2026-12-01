@@ -33,6 +33,8 @@ export interface PreparedSendPayload {
   readonly subkind?: TextSubkind;
 }
 
+export type AcousticTxPhase = "sending" | "waiting-ack";
+
 export interface AcousticTxProgress {
   readonly frameIndex: number;
   readonly frameCount: number;
@@ -41,6 +43,9 @@ export interface AcousticTxProgress {
   readonly elapsedSec: number;
   readonly estimatedSec: number;
   readonly singleFrame: boolean;
+  readonly phase?: AcousticTxPhase;
+  readonly roundElapsedSec: number;
+  readonly roundDurationSec: number;
 }
 
 export interface OpticalTxProgress {
@@ -133,8 +138,8 @@ export interface AcousticReceiveHandlers {
   onLevel?(level: number): void;
   onStats?(stats: ReceiveStats): void;
   onProgress?(progress: AcousticRxProgress): void;
-  onEnvelope?(envelopeBytes: Uint8Array, msgId: number): void;
-  onPayload?(payload: DecodedPayload, msgId: number): void;
+  onEnvelope?(envelopeBytes: Uint8Array, msgId: number, ackTag?: number): void;
+  onPayload?(payload: DecodedPayload, msgId: number, ackTag?: number): void;
   onHardwareHint?(hint: string | null): void;
   onError?(message: string): void;
 }

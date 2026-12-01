@@ -89,6 +89,17 @@ async function getTransmitter(sampleRate: number): Promise<UltrasonicTransmitter
 
 function emitFrames(frames: readonly DecodedAcousticFrame[]): void {
   for (const frame of frames) {
+    if (frame.kind === "ack") {
+      post({
+        type: "rx-frame",
+        frame: {
+          kind: "ack",
+          frameBytes: frame.frameBytes,
+          ackTag: frame.ackTag,
+        },
+      });
+      continue;
+    }
     const copy = frame.payload.slice();
     let outFrame: DecodedAcousticFrame;
     switch (frame.kind) {

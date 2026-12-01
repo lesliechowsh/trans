@@ -331,6 +331,14 @@ async function run() {
         Boolean(document.querySelector("[data-testid=qr-canvas]")),
       );
       assert(!qrAppeared, "clicking 声音发送 unexpectedly rendered a QR code");
+      const previewText = await page.evaluate(() => {
+        const el = document.querySelector("[data-testid=sending-preview]");
+        return el && el.getClientRects().length > 0 ? el.textContent?.trim() ?? "" : "";
+      });
+      assert(
+        previewText.includes("dev-auto-sound"),
+        `sending-preview missing active ultrasonic text: "${previewText}"`,
+      );
       await assertNoTechJargon(page, "send-tab-acoustic-active");
       const progressText = await page.evaluate(
         () => document.querySelector("[data-testid=send-progress]")?.textContent?.trim() ?? "",
@@ -369,6 +377,14 @@ async function run() {
         { timeout: SEND_TIMEOUT_MS },
       );
 
+      const previewText = await page.evaluate(() => {
+        const el = document.querySelector("[data-testid=sending-preview]");
+        return el && el.getClientRects().length > 0 ? el.textContent?.trim() ?? "" : "";
+      });
+      assert(
+        previewText.includes("dev-static"),
+        `sending-preview missing active static QR text: "${previewText}"`,
+      );
       await assertNoTechJargon(page, "send-tab-optical-static");
       const progressText = await page.evaluate(
         () => document.querySelector("[data-testid=send-progress]")?.textContent?.trim() ?? "",
@@ -402,6 +418,14 @@ async function run() {
         { timeout: SEND_TIMEOUT_MS },
       );
 
+      const previewText = await page.evaluate(() => {
+        const el = document.querySelector("[data-testid=sending-preview]");
+        return el && el.getClientRects().length > 0 ? el.textContent?.trim() ?? "" : "";
+      });
+      assert(
+        previewText.includes(highEntropy.slice(0, 24)),
+        `sending-preview missing active fountain QR text: "${previewText.slice(0, 80)}"`,
+      );
       await assertNoTechJargon(page, "send-tab-optical-fountain");
       const progressText = await page.evaluate(
         () => document.querySelector("[data-testid=send-progress]")?.textContent?.trim() ?? "",

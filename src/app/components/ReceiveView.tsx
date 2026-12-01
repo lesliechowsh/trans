@@ -278,7 +278,10 @@ export function ReceiveView() {
               <button
                 type="button"
                 data-testid="btn-listen"
-                onClick={() => void startAcousticReceiveService()}
+                onClick={() => {
+                  engine.primeAudio();
+                  void startAcousticReceiveService();
+                }}
                 disabled={receiveStarting}
                 className="btn-primary h-12 flex-1 px-5 text-sm"
               >

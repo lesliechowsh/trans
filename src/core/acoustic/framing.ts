@@ -1,5 +1,7 @@
 import CRC32 from "crc-32";
 
+/** Fixed 4-byte silent ultrasonic acknowledgment frame size (`1.024 s` on MT_FASTEST). */
+export const ACK_FRAME_BYTES = 4;
 /** Fixed short ultrasonic burst size in bytes (fast path for OTPs/URLs/short text). */
 export const SHORT_FRAME_BYTES = 32;
 /**
@@ -11,6 +13,8 @@ export const SHORT_FRAME_BYTES = 32;
  */
 export const STD_FRAME_BYTES = 64;
 
+/** Non-zero magic byte for 4-byte silent half-duplex ACK frames. */
+export const ACK_FRAME_MAGIC = 0x41; // 'A'
 /** Non-zero magic byte for 32-byte single-frame bursts. */
 export const SHORT_SINGLE_MAGIC = 0x53; // 'S'
 /** Non-zero magic byte for 64-byte single-frame bursts. */
@@ -64,7 +68,8 @@ export type AcousticFrameInput =
   | { readonly kind: "single"; readonly payload: Uint8Array; readonly flags?: number }
   | { readonly kind: "fountain"; readonly payload: Uint8Array }
   | { readonly kind: "compact-text"; readonly payload: Uint8Array; readonly compressed: boolean }
-  | { readonly kind: "chunk"; readonly payload: Uint8Array };
+  | { readonly kind: "chunk"; readonly payload: Uint8Array }
+  | { readonly kind: "ack"; readonly ackTag: number };
 
 export type DecodedAcousticFrame =
   | {
@@ -88,6 +93,11 @@ export type DecodedAcousticFrame =
       readonly kind: "chunk";
       readonly frameBytes: typeof STD_FRAME_BYTES;
       readonly payload: Uint8Array;
+    }
+  | {
+      readonly kind: "ack";
+      readonly frameBytes: typeof ACK_FRAME_BYTES;
+      readonly ackTag: number;
     };
 
 export interface DecodedAcousticPart {
@@ -310,6 +320,54 @@ function parseChunkWireHeader(raw: Uint8Array): ParsedChunkWire | null {
 }
 
 /**
+ * Compute a deterministic 16-bit silent ACK tag from the payload's CRC32
+ * (`((crc >>> 16) ^ (crc & 0xffff)) & 0xffff`), requiring zero extra header bytes
+ * on existing data frames.
+ */
+export function computeAcousticAckTag(payload: Uint8Array): number {
+  const crc = computeCrc32(payload);
+  return ((crc >>> 16) ^ (crc & 0xffff)) & 0xffff;
+}
+
+/**
+ * Encode a 4-byte silent half-duplex ACK frame:
+ * `[0x41 ('A'), tagHi, tagLo, crc8]` where `crc8 = CRC32(bytes[0..3]) & 0xff`.
+ */
+export function encodeAcousticAckFrame(ackTag: number): Uint8Array {
+  if (!Number.isInteger(ackTag) || ackTag < 0 || ackTag > 0xffff) {
+    throw new RangeError(`Acoustic ACK tag must be an integer in [0, 65535], got ${ackTag}`);
+  }
+  const frame = new Uint8Array(ACK_FRAME_BYTES);
+  frame[0] = ACK_FRAME_MAGIC;
+  writeU16BE(frame, 1, ackTag);
+  frame[3] = computeCrc32(frame.subarray(0, 3)) & 0xff;
+  return frame;
+}
+
+/**
+ * Strictly validate and decode a 4-byte silent half-duplex ACK frame.
+ * Returns `null` on wrong length, wrong magic, or CRC8 mismatch.
+ */
+export function decodeAcousticAckFrame(raw: Uint8Array): {
+  readonly kind: "ack";
+  readonly frameBytes: typeof ACK_FRAME_BYTES;
+  readonly ackTag: number;
+} | null {
+  if (raw.length !== ACK_FRAME_BYTES || raw[0] !== ACK_FRAME_MAGIC) {
+    return null;
+  }
+  const expectedCrc8 = computeCrc32(raw.subarray(0, 3)) & 0xff;
+  if (raw[3] !== expectedCrc8) {
+    return null;
+  }
+  return {
+    kind: "ack",
+    frameBytes: ACK_FRAME_BYTES,
+    ackTag: readU16BE(raw, 1),
+  };
+}
+
+/**
  * Encode an ultra-compact single-frame text burst (`1..25 B` → 32 B frame,
  * `26..57 B` → 64 B frame) with zero fragmentation and trailing CRC32.
  */
@@ -445,7 +503,7 @@ export function encodeFountainAcousticFrame(packet: Uint8Array): Uint8Array {
   return frame;
 }
 
-/** Unified frame encoder for single bursts, compact text, chunks, and fountain droplets. */
+/** Unified frame encoder for single bursts, compact text, chunks, fountain droplets, and ACKs. */
 export function encodeAcousticFrame(input: AcousticFrameInput): Uint8Array {
   switch (input.kind) {
     case "single":
@@ -460,12 +518,18 @@ export function encodeAcousticFrame(input: AcousticFrameInput): Uint8Array {
       }
       return input.payload.slice();
     }
+    case "ack":
+      return encodeAcousticAckFrame(input.ackTag);
   }
 }
 
 /** Split an encoded acoustic frame buffer into its individual `<= 64 B` wire frames. */
 export function splitAcousticWireFrames(encoded: Uint8Array): Uint8Array[] {
-  if (encoded.length === SHORT_FRAME_BYTES || encoded.length === STD_FRAME_BYTES) {
+  if (
+    encoded.length === ACK_FRAME_BYTES ||
+    encoded.length === SHORT_FRAME_BYTES ||
+    encoded.length === STD_FRAME_BYTES
+  ) {
     return [encoded];
   }
   if (
@@ -733,6 +797,10 @@ export class AcousticChunkAssembler {
  * Returns `null` on wrong length, unknown magic, invalid length field, or CRC mismatch.
  */
 export function decodeAcousticFrame(raw: Uint8Array): DecodedAcousticFrame | null {
+  if (raw.length === ACK_FRAME_BYTES) {
+    return decodeAcousticAckFrame(raw);
+  }
+
   if (
     raw.length > STD_FRAME_BYTES &&
     raw.length % STD_FRAME_BYTES === 0 &&
