@@ -6,77 +6,53 @@ import userEvent from "@testing-library/user-event";
 vi.mock("../../../src/app/engine", async () => (await import("./engine-mock")).engineMock);
 
 import App from "../../../src/app/App";
-import { resetSoundReceiveForTests } from "../../../src/app/receive-service";
+import { resetAcousticReceiveForTests } from "../../../src/app/receive-service";
 import { useAppStore } from "../../../src/app/store";
-import type { ReceivedManifest } from "../../../src/app/types";
 import {
-  captureReceiveHandlers,
+  captureAcousticReceiveHandlers,
   engineMock,
   installClipboardMock,
+  preparedPayload,
   resetEngineMock,
 } from "./engine-mock";
 
-const manifest: ReceivedManifest = {
-  msgId: 7,
-  kind: "text",
-  name: "clipboard.txt",
-  mime: "text/plain",
-  size: 12,
-  total: 2,
-  createdAt: 1_700_000_000_000,
-  sha256: "b".repeat(64),
-};
-
 beforeEach(async () => {
-  await resetSoundReceiveForTests();
+  await resetAcousticReceiveForTests();
   resetEngineMock();
   useAppStore.setState(useAppStore.getInitialState(), true);
 });
 
 describe("receive flow", () => {
-  it("shows incoming text, verifies it, and copies only on request", async () => {
+  it("surfaces SHA-256 verified text and copies only on explicit user click by default", async () => {
     const user = userEvent.setup();
     const clip = installClipboardMock({ writeText: vi.fn().mockResolvedValue(undefined) });
-    const captured = captureReceiveHandlers(engineMock);
+    const captured = captureAcousticReceiveHandlers(engineMock);
 
     render(<App />);
-    await user.click(screen.getByTestId("mode-receive"));
     await user.click(screen.getByTestId("btn-listen"));
-
     await waitFor(() => expect(captured.handlers).not.toBeNull());
 
     act(() => {
-      captured.handlers!.onManifest?.(manifest);
-      captured.handlers!.onProgress?.({ msgId: 7, received: 1, total: 2 });
-      captured.handlers!.onComplete?.({
-        manifest,
-        data: new TextEncoder().encode("你好声传"),
-      });
+      captured.handlers!.onEnvelope?.(new Uint8Array([0x53, 0x44, 0x33, 0x01]), 7);
     });
 
     const card = await screen.findByTestId("incoming-message");
     await waitFor(() => expect(card).toHaveTextContent("你好声传"));
     expect(card).toHaveTextContent("已完成");
-    // The badge must describe what actually happened, and it must also tell the
-    // user that a broadcast channel can carry messages from anyone nearby.
     expect(card).toHaveTextContent("内容与发送端一致（SHA-256 已核对）");
     expect(card).toHaveTextContent("任何在场设备都可能发出类似消息");
 
-    // autoCopy defaults to off: a stranger's broadcast must not silently
-    // rewrite the clipboard.
     expect(clip.writeText).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "复制文本" }));
     await waitFor(() => expect(clip.writeText).toHaveBeenCalledWith("你好声传"));
-    expect(engineMock.startSoundReceive).toHaveBeenCalledTimes(1);
   });
 
-  it("auto-copies once the user opts in", async () => {
+  it("auto-copies text only when user explicitly opts in", async () => {
     const user = userEvent.setup();
     const clip = installClipboardMock({ writeText: vi.fn().mockResolvedValue(undefined) });
-    const captured = captureReceiveHandlers(engineMock);
+    const captured = captureAcousticReceiveHandlers(engineMock);
 
     render(<App />);
-    await user.click(screen.getByTestId("mode-receive"));
     await user.click(screen.getByTestId("btn-listen"));
     await waitFor(() => expect(captured.handlers).not.toBeNull());
 
@@ -84,73 +60,79 @@ describe("receive flow", () => {
       useAppStore.getState().updateSetting("autoCopy", true);
     });
     act(() => {
-      captured.handlers!.onManifest?.(manifest);
-      captured.handlers!.onComplete?.({ manifest, data: new TextEncoder().encode("你好声传") });
+      captured.handlers!.onEnvelope?.(new Uint8Array([0x53, 0x44, 0x33, 0x01]), 8);
     });
 
     await waitFor(() => expect(clip.writeText).toHaveBeenCalledWith("你好声传"));
   });
 
-  it("shows a card when completion arrives without any manifest event", async () => {
-    // Receiver joined mid-cycle: every data chunk was heard before the looping
-    // manifest. The assembler then emits `complete` directly. The UI must upsert
-    // the card instead of patching a card that was never created.
+  it("handles encrypted envelopes with inline passphrase unlock and wrong-passphrase error", async () => {
     const user = userEvent.setup();
-    installClipboardMock({ writeText: vi.fn().mockResolvedValue(undefined) });
-    const captured = captureReceiveHandlers(engineMock);
+    installClipboardMock();
+    const captured = captureAcousticReceiveHandlers(engineMock);
 
-    render(<App />);
-    await user.click(screen.getByTestId("mode-receive"));
-    await user.click(screen.getByTestId("btn-listen"));
-    await waitFor(() => expect(captured.handlers).not.toBeNull());
-
-    act(() => {
-      captured.handlers!.onComplete?.({
-        manifest,
-        data: new TextEncoder().encode("你好声传"),
+    engineMock.inspectIncomingEnvelope.mockReturnValue({
+      metadata: { ...preparedPayload.metadata, encrypted: true, name: "secret.txt" },
+      needsPassphrase: true,
+      sha256: preparedPayload.sha256,
+    });
+    engineMock.unpackIncomingEnvelope
+      .mockResolvedValueOnce({
+        ok: false,
+        wrongPassphrase: true,
+        message: "口令不正确，请重新输入。",
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        payload: {
+          metadata: { ...preparedPayload.metadata, encrypted: true, name: "secret.txt" },
+          data: new TextEncoder().encode("top-secret-42"),
+          text: "top-secret-42",
+          sha256: preparedPayload.sha256,
+        },
+        subkind: "text",
       });
-    });
-
-    const card = await screen.findByTestId("incoming-message");
-    expect(card).toHaveTextContent("你好声传");
-    expect(card).toHaveTextContent("已完成");
-  });
-
-  it("does not turn an unknown total into 100%", async () => {
-    const user = userEvent.setup();
-    installClipboardMock({ writeText: vi.fn().mockResolvedValue(undefined) });
-    const captured = captureReceiveHandlers(engineMock);
 
     render(<App />);
-    await user.click(screen.getByTestId("mode-receive"));
     await user.click(screen.getByTestId("btn-listen"));
     await waitFor(() => expect(captured.handlers).not.toBeNull());
 
     act(() => {
-      // Symbols before the manifest: total is still unknown (0).
-      captured.handlers!.onManifest?.(manifest);
-      captured.handlers!.onProgress?.({ msgId: 7, received: 1, total: 0 });
+      captured.handlers!.onEnvelope?.(new Uint8Array([0x53, 0x44, 0x33, 0x01, 0x02]), 9);
     });
 
-    const card = await screen.findByTestId("incoming-message");
-    // Must not claim completion, and must not collapse the denominator to 1
-    // (which would render a permanent 100%).
-    expect(card).not.toHaveTextContent("100%");
-    expect(card).not.toHaveTextContent("已完成");
+    const input = await screen.findByTestId("unlock-passphrase-input");
+    await user.type(input, "wrong");
+    await user.click(screen.getByTestId("btn-unlock-item"));
+    expect(await screen.findByTestId("unlock-error")).toHaveTextContent("口令不正确");
+
+    await user.clear(input);
+    await user.type(input, "correct-pass");
+    await user.click(screen.getByTestId("btn-unlock-item"));
+    await waitFor(() =>
+      expect(screen.getByTestId("incoming-message")).toHaveTextContent("top-secret-42"),
+    );
   });
 
-  it("stops the receive session with btn-stop", async () => {
-    const captured = captureReceiveHandlers(engineMock);
+  it("runs the 2-second ultrasonic hardware self-check and displays diagnosis", async () => {
     const user = userEvent.setup();
+    installClipboardMock();
     render(<App />);
 
-    await user.click(screen.getByTestId("mode-receive"));
+    await user.click(screen.getByTestId("btn-hw-check"));
+    const result = await screen.findByTestId("hw-check-result");
+    expect(result).toHaveTextContent("麦克风就绪");
+  });
+
+  it("stops acoustic listening with btn-stop", async () => {
+    const user = userEvent.setup();
+    const captured = captureAcousticReceiveHandlers(engineMock);
+    render(<App />);
+
     await user.click(screen.getByTestId("btn-listen"));
     await waitFor(() => expect(captured.handlers).not.toBeNull());
 
-    const stopButton = await screen.findByTestId("btn-stop");
-    await user.click(stopButton);
-
+    await user.click(await screen.findByTestId("btn-stop"));
     await waitFor(() => expect(useAppStore.getState().listening).toBe(false));
   });
 });

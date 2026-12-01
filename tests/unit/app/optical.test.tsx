@@ -6,69 +6,66 @@ import userEvent from "@testing-library/user-event";
 vi.mock("../../../src/app/engine", async () => (await import("./engine-mock")).engineMock);
 
 import App from "../../../src/app/App";
+import { resetAcousticReceiveForTests } from "../../../src/app/receive-service";
 import { useAppStore } from "../../../src/app/store";
 import { engineMock, installClipboardMock, resetEngineMock } from "./engine-mock";
 
-beforeEach(() => {
+beforeEach(async () => {
+  await resetAcousticReceiveForTests();
   resetEngineMock();
   installClipboardMock();
   useAppStore.setState(useAppStore.getInitialState(), true);
 });
 
-describe("optical mode", () => {
-  it("renders the QR canvas, fps selector and controls", async () => {
+describe("optical mode in 2-tab UI", () => {
+  it("renders the QR canvas, density selector, and starts optical send", async () => {
     const user = userEvent.setup();
     render(<App />);
 
-    await user.click(screen.getByTestId("mode-light"));
+    await user.click(screen.getByTestId("tab-send"));
+    await user.click(screen.getByTestId("channel-optical"));
 
     expect(await screen.findByTestId("qr-canvas")).toBeInTheDocument();
-    expect(screen.getByTestId("light-fps")).toHaveValue("6");
-    expect(screen.getByTestId("light-textarea")).toBeInTheDocument();
-    expect(screen.getByTestId("btn-light-start")).toBeInTheDocument();
-    expect(screen.getByTestId("light-progress")).toBeInTheDocument();
-    expect(screen.getByTestId("btn-light-loopback")).toBeInTheDocument();
-    expect(screen.getByTestId("light-loopback-result")).toHaveTextContent("尚未运行");
+    expect(screen.getByTestId("optical-density-select")).toHaveValue("balanced");
     expect(engineMock.renderQrPlaceholder).toHaveBeenCalled();
+
+    await user.selectOptions(screen.getByTestId("optical-density-select"), "turbo");
+    expect(screen.getByTestId("optical-density-select")).toHaveValue("turbo");
+
+    await user.type(screen.getByTestId("send-textarea"), "optical transfer message");
+    await user.click(screen.getByTestId("btn-send"));
+
+    await waitFor(() => expect(engineMock.preparePayload).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(engineMock.startOpticalSend).toHaveBeenCalledTimes(1));
+    expect(await screen.findByTestId("btn-stop")).toBeInTheDocument();
+    expect(screen.getByTestId("send-progress")).toBeInTheDocument();
   });
 
-  it("starts a light send and reports the light loopback result", async () => {
+  it("runs optical loopback self-test from settings diagnostics", async () => {
     const user = userEvent.setup();
     render(<App />);
 
-    await user.click(screen.getByTestId("mode-light"));
-    await user.selectOptions(screen.getByTestId("light-fps"), "12");
-    expect(screen.getByTestId("light-fps")).toHaveValue("12");
-
-    await user.type(screen.getByTestId("light-textarea"), "light message");
-    await user.click(screen.getByTestId("btn-light-start"));
+    await user.click(screen.getByTestId("settings-button"));
+    await user.click(screen.getByTestId("btn-optical-loopback"));
 
     await waitFor(() =>
-      expect(engineMock.prepareText).toHaveBeenCalledWith("light message", { transport: "light" }),
+      expect(screen.getByTestId("optical-loopback-result")).toHaveTextContent("PASS"),
     );
-    await waitFor(() => expect(engineMock.startLightSend).toHaveBeenCalledTimes(1));
-    expect(await screen.findByTestId("btn-light-stop")).toBeInTheDocument();
-
-    await user.click(screen.getByTestId("btn-light-loopback"));
-    await waitFor(() =>
-      expect(screen.getByTestId("light-loopback-result")).toHaveTextContent("PASS"),
-    );
-    expect(engineMock.runLightLoopback).toHaveBeenCalled();
+    expect(engineMock.runOpticalLoopback).toHaveBeenCalledTimes(1);
   });
 
-  it("shows the camera preview and starts the QR scanner", async () => {
+  it("shows the camera viewfinder and starts optical scanning on receive tab", async () => {
     const user = userEvent.setup();
     render(<App />);
 
-    await user.click(screen.getByTestId("mode-light"));
-    await user.click(screen.getByTestId("light-receive"));
+    await user.click(screen.getByTestId("receive-mode-optical"));
 
     const video = await screen.findByTestId("camera-video");
     expect(video).toBeInTheDocument();
-    expect(screen.getByTestId("light-last-scan")).toHaveTextContent("尚未扫描");
+    expect(screen.getByTestId("light-progress")).toBeInTheDocument();
 
     await user.click(screen.getByTestId("btn-light-listen"));
-    await waitFor(() => expect(engineMock.startLightReceive).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(engineMock.startOpticalReceive).toHaveBeenCalledTimes(1));
     expect(await screen.findByTestId("btn-light-stop")).toBeInTheDocument();
   });
 });

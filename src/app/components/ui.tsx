@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { File, FileText, Image as ImageIcon } from "lucide-react";
+import { File, FileText, FolderArchive, Image as ImageIcon } from "lucide-react";
 import clsx from "clsx";
 import type { TransferKind } from "../types";
 import { clamp } from "../util";
@@ -99,7 +99,14 @@ export function SettingRow({
 }
 
 export function KindIcon({ kind, className }: { kind: TransferKind; className?: string }) {
-  const Icon = kind === "text" ? FileText : kind === "image" ? ImageIcon : File;
+  const Icon =
+    kind === "text"
+      ? FileText
+      : kind === "image"
+        ? ImageIcon
+        : kind === "bundle"
+          ? FolderArchive
+          : File;
   return <Icon className={className} aria-hidden="true" />;
 }
 
@@ -130,7 +137,7 @@ export function StatusPill({
   tone: "live" | "ok" | "warn" | "idle";
   children: ReactNode;
 }) {
-  const tones: Record<string, string> = {
+  const tones: Record<"live" | "ok" | "warn" | "idle", string> = {
     live: "border-sonic/40 bg-sonic/12 text-sonic-soft",
     ok: "border-emerald-400/35 bg-emerald-400/10 text-emerald-200",
     warn: "border-amber-400/35 bg-amber-400/10 text-amber-200",

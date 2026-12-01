@@ -1,34 +1,49 @@
 import { create } from "zustand";
 import { capHistory, clearHistoryDb, loadHistory, saveHistory } from "./history";
 import type {
-  AppMode,
+  AcousticProfileId,
   AppSettings,
-  AudibleCheck,
+  AppTab,
+  ChannelChoice,
+  HardwareDiagnosis,
   HistoryItem,
-  LightMode,
   LoopbackReport,
+  OpticalDensityId,
   ReceivedItem,
   ReceiveHealth,
+  ReceiveMode,
   ReceiveStats,
   Toast,
   ToastTone,
-  Transport,
+  TransportKind,
+  UltrasonicSpectrumSnapshot,
 } from "./types";
-import { randomId } from "./util";
+import { clamp, randomId } from "./util";
 
-const SETTINGS_KEY = "sonicdrop:settings:v1";
+const SETTINGS_KEY = "sonicdrop:settings:v2";
 const INSTALL_KEY = "sonicdrop:install-dismissed:v1";
 
+const VALID_ACOUSTIC_PROFILES = new Set<AcousticProfileId>([
+  "ultra-silent",
+  "high-silent",
+  "fast-silent",
+  "robust-silent",
+]);
+
+const VALID_OPTICAL_DENSITIES = new Set<OpticalDensityId>(["robust", "balanced", "turbo"]);
+
 /**
- * `autoCopy` is off by default. Sound and light are broadcast channels: anyone
- * in earshot or line of sight can send text that lands here, so writing it into
- * the clipboard without a deliberate action hands strangers control of what the
- * user pastes next. Opting in is one switch; opting out costs a hijack.
+ * `autoCopy` is strictly off by default: sound and light are nearby broadcast
+ * channels, so writing incoming text to the clipboard requires explicit opt-in.
  */
 const DEFAULT_SETTINGS: AppSettings = {
   autoCopy: false,
   autoCompress: true,
-  soundBand: "standard",
+  acousticProfile: "ultra-silent",
+  acousticVolume: 18,
+  acousticLoop: false,
+  opticalDensity: "balanced",
+  preferNativeBarcode: true,
 };
 
 function readJson<T>(key: string): T | null {
@@ -54,9 +69,27 @@ function readInitialSettings(): AppSettings {
   const stored = readJson<Partial<AppSettings>>(SETTINGS_KEY);
   if (!stored) return { ...DEFAULT_SETTINGS };
   return {
-    autoCopy: typeof stored.autoCopy === "boolean" ? stored.autoCopy : false,
-    autoCompress: typeof stored.autoCompress === "boolean" ? stored.autoCompress : true,
-    soundBand: stored.soundBand === "compat" ? "compat" : "standard",
+    autoCopy: typeof stored.autoCopy === "boolean" ? stored.autoCopy : DEFAULT_SETTINGS.autoCopy,
+    autoCompress:
+      typeof stored.autoCompress === "boolean" ? stored.autoCompress : DEFAULT_SETTINGS.autoCompress,
+    acousticProfile:
+      stored.acousticProfile && VALID_ACOUSTIC_PROFILES.has(stored.acousticProfile)
+        ? stored.acousticProfile
+        : DEFAULT_SETTINGS.acousticProfile,
+    acousticVolume:
+      typeof stored.acousticVolume === "number" && Number.isFinite(stored.acousticVolume)
+        ? clamp(Math.round(stored.acousticVolume), 5, 25)
+        : DEFAULT_SETTINGS.acousticVolume,
+    acousticLoop:
+      typeof stored.acousticLoop === "boolean" ? stored.acousticLoop : DEFAULT_SETTINGS.acousticLoop,
+    opticalDensity:
+      stored.opticalDensity && VALID_OPTICAL_DENSITIES.has(stored.opticalDensity)
+        ? stored.opticalDensity
+        : DEFAULT_SETTINGS.opticalDensity,
+    preferNativeBarcode:
+      typeof stored.preferNativeBarcode === "boolean"
+        ? stored.preferNativeBarcode
+        : DEFAULT_SETTINGS.preferNativeBarcode,
   };
 }
 
@@ -70,12 +103,13 @@ function readInstallDismissed(): boolean {
 }
 
 export interface AppState {
-  mode: AppMode;
-  lightMode: LightMode;
+  tab: AppTab;
+  sendChannel: ChannelChoice;
+  receiveMode: ReceiveMode;
+  draftText: string;
+
   settings: AppSettings;
   settingsOpen: boolean;
-  /** Sender output preflight; deliberately session-only, never persisted. */
-  audibleCheck: AudibleCheck;
 
   toasts: Toast[];
   incoming: ReceivedItem[];
@@ -86,6 +120,9 @@ export interface AppState {
   receiveStarting: boolean;
   receiveError: string | null;
   level: number;
+  spectrum: UltrasonicSpectrumSnapshot | null;
+  hwDiagnosis: HardwareDiagnosis | null;
+  hwCheckRunning: boolean;
   receiveStats: ReceiveStats;
   receiveHealth: ReceiveHealth;
   lastAudioAt: number;
@@ -93,18 +130,18 @@ export interface AppState {
   lastFrameAt: number;
   lastPacketAt: number;
 
-  loopback: { sound?: LoopbackReport; light?: LoopbackReport };
-  loopbackRunning: { sound: boolean; light: boolean };
+  loopback: { acoustic?: LoopbackReport; optical?: LoopbackReport };
+  loopbackRunning: { acoustic: boolean; optical: boolean };
 
   installDismissed: boolean;
   installPromptReady: boolean;
 
-  setMode(mode: AppMode): void;
-  setLightMode(mode: LightMode): void;
+  setTab(tab: AppTab): void;
+  setSendChannel(channel: ChannelChoice): void;
+  setReceiveMode(mode: ReceiveMode): void;
+  setDraftText(text: string): void;
   setSettingsOpen(open: boolean): void;
   updateSetting<K extends keyof AppSettings>(key: K, value: AppSettings[K]): void;
-  setAudibleCheck(patch: Partial<AudibleCheck>): void;
-  resetAudibleCheck(): void;
 
   pushToast(message: string, tone?: ToastTone): string;
   removeToast(id: string): void;
@@ -117,6 +154,9 @@ export interface AppState {
   setReceiveStarting(starting: boolean): void;
   setReceiveError(error: string | null): void;
   setLevel(level: number): void;
+  setSpectrum(snapshot: UltrasonicSpectrumSnapshot | null): void;
+  setHwDiagnosis(diagnosis: HardwareDiagnosis | null): void;
+  setHwCheckRunning(running: boolean): void;
   setReceiveStats(stats: ReceiveStats): void;
   setReceiveHealth(health: ReceiveHealth): void;
   noteReceiveAudio(level: number, now?: number): void;
@@ -124,8 +164,8 @@ export interface AppState {
   noteReceivePacket(now?: number): void;
   resetReceiveTelemetry(): void;
 
-  setLoopback(transport: Transport, report: LoopbackReport): void;
-  setLoopbackRunning(transport: Transport, running: boolean): void;
+  setLoopback(transport: TransportKind, report: LoopbackReport): void;
+  setLoopbackRunning(transport: TransportKind, running: boolean): void;
 
   loadHistory(): Promise<void>;
   addHistory(item: HistoryItem): void;
@@ -136,12 +176,13 @@ export interface AppState {
 }
 
 export const useAppStore = create<AppState>()((set, get) => ({
-  // Open on the inbox: the app is always listening, so receiving is home.
-  mode: "receive",
-  lightMode: "send",
+  tab: "receive",
+  sendChannel: "auto",
+  receiveMode: "acoustic",
+  draftText: "",
+
   settings: readInitialSettings(),
   settingsOpen: false,
-  audibleCheck: { status: "unchecked", tone: "idle", reason: null },
 
   toasts: [],
   incoming: [],
@@ -152,6 +193,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
   receiveStarting: false,
   receiveError: null,
   level: 0,
+  spectrum: null,
+  hwDiagnosis: null,
+  hwCheckRunning: false,
   receiveStats: { framesSeen: 0, framesDecoded: 0, framesFailed: 0 },
   receiveHealth: {
     state: "off",
@@ -165,21 +209,23 @@ export const useAppStore = create<AppState>()((set, get) => ({
   lastPacketAt: 0,
 
   loopback: {},
-  loopbackRunning: { sound: false, light: false },
+  loopbackRunning: { acoustic: false, optical: false },
 
   installDismissed: readInstallDismissed(),
   installPromptReady: false,
 
-  setMode: (mode) => set({ mode }),
-  setLightMode: (lightMode) => set({ lightMode }),
+  setTab: (tab) => set({ tab }),
+  setSendChannel: (sendChannel) => set({ sendChannel }),
+  setReceiveMode: (receiveMode) => set({ receiveMode }),
+  setDraftText: (draftText) => set({ draftText }),
   setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
 
-  setAudibleCheck: (patch) => set((state) => ({ audibleCheck: { ...state.audibleCheck, ...patch } })),
-  resetAudibleCheck: () =>
-    set({ audibleCheck: { status: "unchecked", tone: "idle", reason: null } }),
-
   updateSetting: (key, value) => {
-    const settings = { ...get().settings, [key]: value };
+    const nextValue =
+      key === "acousticVolume" && typeof value === "number"
+        ? (clamp(Math.round(value), 5, 25) as AppSettings[typeof key])
+        : value;
+    const settings = { ...get().settings, [key]: nextValue };
     set({ settings });
     writeJson(SETTINGS_KEY, settings);
   },
@@ -200,7 +246,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   addIncoming: (item) => {
     set((state) => {
       const existing = state.incoming.findIndex((entry) => entry.id === item.id);
-      if (existing === -1) return { incoming: [item, ...state.incoming].slice(0, 12) };
+      if (existing === -1) return { incoming: [item, ...state.incoming].slice(0, 16) };
       const next = [...state.incoming];
       next[existing] = { ...next[existing]!, ...item };
       return { incoming: next };
@@ -218,7 +264,10 @@ export const useAppStore = create<AppState>()((set, get) => ({
   setListening: (listening) => set({ listening }),
   setReceiveStarting: (receiveStarting) => set({ receiveStarting }),
   setReceiveError: (receiveError) => set({ receiveError }),
-  setLevel: (level) => set({ level: Math.max(0, Math.min(1, level)) }),
+  setLevel: (level) => set({ level: clamp(level, 0, 1) }),
+  setSpectrum: (spectrum) => set({ spectrum }),
+  setHwDiagnosis: (hwDiagnosis) => set({ hwDiagnosis }),
+  setHwCheckRunning: (hwCheckRunning) => set({ hwCheckRunning }),
   setReceiveStats: (receiveStats) => set({ receiveStats }),
   setReceiveHealth: (receiveHealth) => set({ receiveHealth }),
 
@@ -239,6 +288,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
 
   resetReceiveTelemetry: () =>
     set({
+      spectrum: null,
       receiveHealth: {
         state: "off",
         lastAudioAgeMs: null,
@@ -264,11 +314,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
 
   loadHistory: async () => {
     if (get().historyLoaded) return;
-    // Unit tests / private contexts without IndexedDB: keep the empty state.
     if (typeof indexedDB === "undefined") return;
     const history = await loadHistory();
     set((state) => {
-      // Keep anything received while IndexedDB was loading.
       const loadedIds = new Set(history.map((item) => item.id));
       const pending = state.history.filter((item) => !loadedIds.has(item.id));
       return { history: capHistory([...pending, ...history]), historyLoaded: true };

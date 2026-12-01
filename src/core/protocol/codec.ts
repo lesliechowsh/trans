@@ -32,7 +32,22 @@ export function bytesToHex(bytes: Uint8Array): string {
   return out;
 }
 
+/** Raw 32-byte SHA-256 digest of `data`. */
+export function sha256Bytes(data: Uint8Array): Uint8Array {
+  return sha256(data);
+}
+
 /** Lowercase hex SHA-256 digest of `data`. */
 export function sha256Hex(data: Uint8Array): string {
   return bytesToHex(sha256(data));
+}
+
+/** Constant-time equality check for fixed-size byte arrays such as hashes. */
+export function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a[i]! ^ b[i]!;
+  }
+  return diff === 0;
 }

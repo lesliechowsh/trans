@@ -6,50 +6,64 @@ import userEvent from "@testing-library/user-event";
 vi.mock("../../../src/app/engine", async () => (await import("./engine-mock")).engineMock);
 
 import App from "../../../src/app/App";
+import { resetAcousticReceiveForTests } from "../../../src/app/receive-service";
 import { useAppStore } from "../../../src/app/store";
 import { engineMock, installClipboardMock, resetEngineMock } from "./engine-mock";
 
-beforeEach(() => {
+beforeEach(async () => {
+  await resetAcousticReceiveForTests();
   resetEngineMock();
   useAppStore.setState(useAppStore.getInitialState(), true);
-  // These cases exercise paste/playback, not the audible-output gate.
-  useAppStore.setState({ audibleCheck: { status: "passed", tone: "completed", reason: null } });
 });
 
-describe("send / paste flow", () => {
-  it("fills the textarea from the clipboard paste button", async () => {
+describe("unified send & paste flow", () => {
+  it("fills textarea from clipboard paste button and detects URL subkind", async () => {
     const user = userEvent.setup();
     const clipboard = installClipboardMock({
-      readText: vi.fn().mockResolvedValue("剪贴板里的问候：你好，声传！"),
+      readText: vi.fn().mockResolvedValue("https://sonicdrop.dev/hello"),
     });
     render(<App />);
 
-    await user.click(screen.getByTestId("mode-send"));
+    await user.click(screen.getByTestId("tab-send"));
     await user.click(await screen.findByTestId("btn-paste-clipboard"));
 
     await waitFor(() =>
-      expect(screen.getByTestId("send-textarea")).toHaveValue("剪贴板里的问候：你好，声传！"),
+      expect(screen.getByTestId("send-textarea")).toHaveValue("https://sonicdrop.dev/hello"),
     );
     expect(clipboard.readText).toHaveBeenCalledTimes(1);
-    expect(screen.getByText("已粘贴剪贴板文本")).toBeInTheDocument();
+    expect(screen.getByText("链接 URL")).toBeInTheDocument();
   });
 
-  it("prepares and starts sound playback for typed text", async () => {
+  it("prepares and starts silent ultrasonic transmission for short text", async () => {
     const user = userEvent.setup();
     installClipboardMock();
     render(<App />);
 
-    await user.click(screen.getByTestId("mode-send"));
-    const textarea = await screen.findByTestId("send-textarea");
-    await user.type(textarea, "hello sonicdrop");
-    await user.click(screen.getByTestId("btn-send-text"));
+    await user.click(screen.getByTestId("tab-send"));
+    await user.type(await screen.findByTestId("send-textarea"), "hello sonicdrop");
+    await user.click(screen.getByTestId("btn-send"));
 
-    await waitFor(() =>
-      expect(engineMock.prepareText).toHaveBeenCalledWith("hello sonicdrop", { transport: "sound" }),
-    );
-    await waitFor(() => expect(engineMock.startSoundSend).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(engineMock.preparePayload).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(engineMock.startAcousticSend).toHaveBeenCalledTimes(1));
     expect(await screen.findByTestId("btn-stop")).toBeInTheDocument();
     expect(screen.getByTestId("send-progress")).toBeInTheDocument();
-    expect(engineMock.estimateSoundDuration).toHaveBeenCalled();
+
+    await user.click(screen.getByTestId("btn-stop"));
+    await waitFor(() => expect(screen.queryByTestId("btn-stop")).not.toBeInTheDocument());
+  });
+
+  it("starts optical QR transmission when optical channel is chosen", async () => {
+    const user = userEvent.setup();
+    installClipboardMock();
+    render(<App />);
+
+    await user.click(screen.getByTestId("tab-send"));
+    await user.click(screen.getByTestId("channel-optical"));
+    await user.type(await screen.findByTestId("send-textarea"), "optical test payload");
+    await user.click(screen.getByTestId("btn-send"));
+
+    await waitFor(() => expect(engineMock.startOpticalSend).toHaveBeenCalledTimes(1));
+    expect(screen.getByTestId("qr-canvas")).toBeInTheDocument();
+    expect(await screen.findByTestId("btn-stop")).toBeInTheDocument();
   });
 });

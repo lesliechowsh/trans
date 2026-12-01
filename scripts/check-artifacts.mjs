@@ -8,7 +8,7 @@
  * that the manifest is coherent and its icons exist, and that no JS/CSS chunk
  * exceeds the size budget. Documented thresholds intentionally match
  * vite.config.ts (`maximumFileSizeToCacheInBytes: 6 MiB`) with headroom for the
- * jsQR decoder.
+ * self-hosted WASM codecs (`raptorq`, `zxing-wasm`, `ggwave`).
  */
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -235,17 +235,20 @@ function main() {
     }
     // A bare CDN origin anywhere in a shipped asset is a strong smell even if
     // the loader pattern is obfuscated by the bundler.
-    for (const match of text.matchAll(/cdn\.jsdelivr\.net|unpkg\.com/gi)) {
+    for (const match of text.matchAll(/(?:cdn|fastly)\.jsdelivr\.net|unpkg\.com/gi)) {
       fail(`${relative(file)} mentions a CDN origin (${match[0]})`);
     }
   }
 
-  // --- Service worker must precache the RaptorQ wasm ------------------------
-  // Without it the first reload after going offline cannot decode anything.
+  // --- Service worker must precache offline WASM codecs ---------------------
+  // Without them the first reload after going offline cannot decode anything.
   if (swPath && existsSync(swPath)) {
     const sw = readFileSync(swPath, "utf8");
     if (!/raptorq_bg/i.test(sw)) {
       warn("sw.js does not appear to precache raptorq_bg*.wasm; first offline reload may fail");
+    }
+    if (!/zxing_reader/i.test(sw)) {
+      warn("sw.js does not appear to precache zxing_reader*.wasm; offline optical scanning may fail");
     }
   }
 

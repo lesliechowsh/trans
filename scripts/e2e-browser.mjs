@@ -1,16 +1,18 @@
 /**
- * SonicDrop browser E2E, driven by ego-browser (the only allowed browser tool).
+ * SonicDrop 2.0 browser E2E, driven by ego-browser (the only allowed browser tool).
  *
  * This file is imported by `scripts/e2e-browser.sh` via:
  *   ego-browser nodejs <<< 'await import("file:///…/scripts/e2e-browser.mjs");'
  *
  * It verifies the REAL compiled app:
  *   1. app loads, title/app-title, window.__sonicdrop API
- *   2. sound loopback button → loopback-result contains PASS
- *   3. light-code loopback button → light-loopback-result contains PASS
- *   4. text send flow produces progress/stop affordance, then stops
- *   5. clipboard paste path where permissions allow (best effort, SKIP otherwise)
- *   6. screenshot → .verify/e2e.png and structured E2E_RESULT output
+ *   2. acoustic loopback button → acoustic-loopback-result PASS + leakageDbc <= -70
+ *   3. optical loopback button → optical-loopback-result PASS
+ *   4. 2-tab Send flow (composer → btn-send → send-progress/qr-canvas → btn-stop)
+ *   5. 2-tab Receive mode switcher (receive-mode-acoustic / receive-mode-optical)
+ *   6. clipboard paste path where permissions allow (best effort, SKIP otherwise)
+ *   7. zero uncaught page errors / console errors
+ *   8. screenshot → .verify/e2e.png and structured E2E_RESULT output
  *
  * No microphone, speaker, camera or network access is used. Exit code is non-zero
  * when any required check fails.
@@ -20,8 +22,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-// The ego-browser CLI runs the imported module in its own process; pass the URL
-// explicitly via a global (set by the shell wrapper) rather than relying on env.
 const APP_URL =
   globalThis.__SONICDROP_E2E_URL ??
   process.env.SONICDROP_E2E_URL ??
@@ -31,12 +31,17 @@ const FAILURE_HTML = path.join(ROOT, ".verify", "e2e-failure.html");
 const LOOPBACK_TIMEOUT_MS = 120_000;
 const LOAD_TIMEOUT_MS = 30_000;
 const SEND_PROGRESS_TIMEOUT_MS = 20_000;
+const MAX_AUDIBLE_LEAKAGE_DBC = -70;
 
 /** @type {{name: string, status: "PASS" | "FAIL" | "SKIP", detail: string, durationMs: number}[]} */
 const checks = [];
 const started = Date.now();
 /** @type {any} */
 let browserPage = null;
+/** @type {string[]} */
+const pageErrors = [];
+/** @type {string[]} */
+const consoleErrors = [];
 
 function log(line) {
   console.log(`E2E ${line}`);
@@ -69,9 +74,6 @@ async function check(name, fn) {
       return true;
     } catch (error) {
       if (attempt === 1 && isTransientContextError(error)) {
-        // Ego/SDK can lose the CDP execution context while React replaces DOM
-        // nodes. Re-establish the document and retry the check once; real
-        // assertion failures never take this path.
         log(`RETRY ${name} — transient browser context error`);
         try {
           await browserPage?.waitForTimeout(300);
@@ -104,7 +106,7 @@ async function readTestId(page, testId) {
   );
 }
 
-async function waitForResult(page, testId, timeout) {
+async function waitForLoopbackResult(page, testId, timeout, opts = {}) {
   try {
     await page.waitForFunction(
       (id) => {
@@ -131,7 +133,6 @@ async function waitForResult(page, testId, timeout) {
         (details ? ` · details=${details.slice(0, 1000)}` : ""),
     );
   }
-  // Do not trust the UI's own PASS wording: validate the structured report.
   if (!details) throw new Error(`[data-testid=${testId}] has no data-details report`);
   let report;
   try {
@@ -153,15 +154,52 @@ async function waitForResult(page, testId, timeout) {
     typeof report.sha256 === "string" && /^[0-9a-f]{64}$/.test(report.sha256),
     "loopback reports an invalid SHA-256",
   );
+  if (opts.requireLeakageGate) {
+    assert(
+      typeof report.leakageDbc === "number" && Number.isFinite(report.leakageDbc),
+      `acoustic loopback missing numeric leakageDbc: ${details.slice(0, 500)}`,
+    );
+    assert(
+      report.leakageDbc <= MAX_AUDIBLE_LEAKAGE_DBC,
+      `acoustic leakageDbc ${report.leakageDbc.toFixed(1)} > ${MAX_AUDIBLE_LEAKAGE_DBC} dBc`,
+    );
+  }
   return text.length > 160 ? `${text.slice(0, 160)}…` : text;
 }
 
 async function scrollToTestId(page, testId) {
   await page.evaluate((id) => {
-    const node = document.querySelector(`[data-testid=${id}]`);
+    const node = document.querySelector(`[data-testid="${id}"]`);
     node?.scrollIntoView({ block: "center", inline: "center" });
   }, testId);
   await page.waitForTimeout(150);
+}
+
+async function ensureSettingsOpen(page, targetButtonTestId) {
+  const alreadyVisible = await page.evaluate((id) => {
+    const button = document.querySelector(`[data-testid="${id}"]`);
+    return Boolean(button && button.getClientRects().length > 0);
+  }, targetButtonTestId);
+  if (alreadyVisible) return false;
+
+  await scrollToTestId(page, "settings-button");
+  await page.click("[data-testid=settings-button]", { label: "open settings" });
+  await page.waitForSelector(`[data-testid=${targetButtonTestId}]`, {
+    timeout: 10_000,
+    state: "visible",
+  });
+  return true;
+}
+
+async function closeSettingsIfOpen(page) {
+  const hasDialog = await page.evaluate(() => Boolean(document.querySelector('[role="dialog"]')));
+  if (!hasDialog) return;
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(
+    () => !document.querySelector('[role="dialog"]'),
+    undefined,
+    { timeout: 10_000 },
+  );
 }
 
 async function run() {
@@ -173,6 +211,23 @@ async function run() {
   try {
     page = task.page("p1");
     browserPage = page;
+
+    await page.cdp("Page.addScriptToEvaluateOnNewDocument", {
+      source: `
+        window.__sonicdropE2eErrors = { pageErrors: [], consoleErrors: [] };
+        const origErr = console.error.bind(console);
+        console.error = (...args) => {
+          window.__sonicdropE2eErrors.consoleErrors.push(args.map((a) => String(a)).join(" "));
+          origErr(...args);
+        };
+        window.addEventListener("error", (event) => {
+          window.__sonicdropE2eErrors.pageErrors.push(String(event.message || event.error || "unknown error"));
+        });
+        window.addEventListener("unhandledrejection", (event) => {
+          window.__sonicdropE2eErrors.pageErrors.push("unhandledrejection: " + String(event.reason));
+        });
+      `,
+    });
 
     // 1. Load the real production build.
     const loaded = await check("app-load", async () => {
@@ -190,140 +245,123 @@ async function run() {
       await page.waitForFunction(
         () =>
           Boolean(globalThis.__sonicdrop) &&
-          typeof globalThis.__sonicdrop.runLoopback === "function" &&
+          typeof globalThis.__sonicdrop.runAcousticLoopback === "function" &&
+          typeof globalThis.__sonicdrop.runOpticalLoopback === "function" &&
           typeof globalThis.__sonicdrop.getState === "function",
         undefined,
         { timeout: 15_000 },
       );
-      return "window.__sonicdrop.runLoopback/getState available";
+      return "window.__sonicdrop.{runAcousticLoopback,runOpticalLoopback,getState} available";
     });
 
-    // 2. Sound loopback (encode → channel → decode → assemble → SHA-256).
-    // The contract exposes btn-loopback; in the current layout it lives inside
-    // the settings sheet, so open that sheet when the button is not on screen.
-    let openedSettings = false;
-    await check("sound-loopback", async () => {
-      const visible = await page.evaluate(() => {
-        const button = document.querySelector("[data-testid=btn-loopback]");
-        return Boolean(button && button.getClientRects().length > 0);
+    // 2. Ultrasonic loopback (pack → ggwave MT/DT → <= -70 dBc check → RX → unpack + SHA-256).
+    await check("acoustic-loopback", async () => {
+      await ensureSettingsOpen(page, "btn-acoustic-loopback");
+      await scrollToTestId(page, "btn-acoustic-loopback");
+      await page.click("[data-testid=btn-acoustic-loopback]", { label: "run acoustic loopback" });
+      return waitForLoopbackResult(page, "acoustic-loopback-result", LOOPBACK_TIMEOUT_MS, {
+        requireLeakageGate: true,
       });
-      if (!visible) {
-        await page.click("[data-testid=settings-button]", { label: "open settings" });
-        await page.waitForSelector("[data-testid=btn-loopback]", { timeout: 10_000, state: "visible" });
-        openedSettings = true;
-      }
+    });
+
+    // 3. Optical loopback (pack → RaptorQ → SD2 Base45 → uqr → RGBA → decode → unpack + SHA-256).
+    await check("optical-loopback", async () => {
       try {
-        await page.click("[data-testid=btn-loopback]", { label: "run sound loopback" });
-        return await waitForResult(page, "loopback-result", LOOPBACK_TIMEOUT_MS);
+        await ensureSettingsOpen(page, "btn-optical-loopback");
+        await scrollToTestId(page, "btn-optical-loopback");
+        await page.click("[data-testid=btn-optical-loopback]", { label: "run optical loopback" });
+        return await waitForLoopbackResult(page, "optical-loopback-result", LOOPBACK_TIMEOUT_MS);
       } finally {
-        // Always close the sheet, even when the loopback failed, so later mode
-        // switches are not blocked by the modal.
-        if (openedSettings) {
-          await page.keyboard.press("Escape");
-          await page.waitForFunction(
-            () => !document.querySelector('[role="dialog"]'),
-            undefined,
-            { timeout: 10_000 },
-          );
-        }
+        await closeSettingsIfOpen(page);
       }
     });
 
-    // 3. Optical loopback (QR render → jsQR decode → assemble → SHA-256).
-    await check("light-loopback", async () => {
-      log("light: waiting for mode-light");
-      await page.waitForSelector("[data-testid=mode-light]", { timeout: 10_000, state: "visible" });
-      log("light: clicking mode-light");
-      await scrollToTestId(page, "mode-light");
-      await page.click("[data-testid=mode-light]", { label: "open light mode" });
-      log("light: mode-light click returned");
-      await page.waitForSelector("[data-testid=qr-canvas]", { timeout: 15_000, state: "visible" });
-      await page.waitForSelector("[data-testid=btn-light-loopback]", { timeout: 15_000, state: "visible" });
-      log("light: clicking loopback");
-      await scrollToTestId(page, "btn-light-loopback");
-      await page.click("[data-testid=btn-light-loopback]", { label: "run light loopback" });
-      log("light: loopback click returned; waiting for result");
-      return waitForResult(page, "light-loopback-result", LOOPBACK_TIMEOUT_MS);
-    });
-
-    // 4. Text send: sending must enter a playing/progress state and stop cleanly.
+    // 4. Unified Send flow: no audible preflight; optical/acoustic send shows progress & stops cleanly.
     await check("text-send-progress", async () => {
-      await page.waitForSelector("[data-testid=mode-send]", { timeout: 10_000, state: "visible" });
-      log("send: clicking mode-send");
-      await scrollToTestId(page, "mode-send");
-      await page.click("[data-testid=mode-send]", { label: "open send mode" });
-      await page.waitForSelector("[data-testid=send-textarea]", { timeout: 10_000, state: "visible" });
-      log("send: send mode visible");
-      const text = `SonicDrop browser E2E ${new Date().toISOString()} — 声音与光传输`;
+      await page.waitForSelector("[data-testid=tab-send]", { timeout: 10_000, state: "visible" });
+      await scrollToTestId(page, "tab-send");
+      await page.click("[data-testid=tab-send]", { label: "open send tab" });
+      await page.waitForSelector("[data-testid=send-textarea]", {
+        timeout: 10_000,
+        state: "visible",
+      });
+
+      const text = `SonicDrop 2.0 E2E ${new Date().toISOString()} — 无声声波与极速光码`;
       await page.fill("[data-testid=send-textarea]", text);
       const typed = await page.evaluate(
         () => document.querySelector("[data-testid=send-textarea]")?.value ?? "",
       );
-      assert(typed.includes("SonicDrop browser E2E"), "send-textarea did not accept the test text");
-      await scrollToTestId(page, "send-textarea");
-      log("send: clicking send-text");
-      await page.click("[data-testid=btn-send-text]", { label: "start sending text" });
-      log("send: send-text click returned");
+      assert(typed.includes("SonicDrop 2.0 E2E"), "send-textarea did not accept the test text");
 
-      // Sending is gated on an explicit audible-output confirmation. The E2E
-      // environment has no human to listen, so answer the prompt the same way a
-      // user who heard the 1 kHz tone would.
-      await page.waitForFunction(
-        () => {
-          const btn = document.querySelector("[data-testid=btn-audible-heard]");
-          return Boolean(btn && !btn.disabled && btn.getClientRects().length > 0);
-        },
-        undefined,
-        { timeout: 10_000 },
-      );
-      await scrollToTestId(page, "btn-audible-heard");
-      await page.click("[data-testid=btn-audible-heard]", {
-        label: "confirm audible preflight",
+      // Select optical channel explicitly so QR canvas renders deterministically without audio hardware.
+      await page.waitForSelector("[data-testid=channel-optical]", {
         timeout: 10_000,
+        state: "visible",
       });
+      await scrollToTestId(page, "channel-optical");
+      await page.click("[data-testid=channel-optical]", { label: "select optical channel" });
+
+      await scrollToTestId(page, "btn-send");
+      await page.click("[data-testid=btn-send]", { label: "start sending" });
 
       await page.waitForFunction(
         () => {
           const stop = document.querySelector("[data-testid=btn-stop]");
-          const visible =
+          const stopActive = Boolean(
             stop &&
-            !stop.disabled &&
-            getComputedStyle(stop).display !== "none" &&
-            stop.getClientRects().length > 0;
-          if (visible) return true;
-          const progressNodes = [
-            document.querySelector("[data-testid=send-progress]"),
-            document.querySelector("[data-testid=receive-progress]"),
-          ].filter(Boolean);
-          return progressNodes.some((node) => /\d/.test(node.textContent ?? ""));
+              !stop.disabled &&
+              getComputedStyle(stop).display !== "none" &&
+              stop.getClientRects().length > 0,
+          );
+          const qrVisible = Boolean(
+            document.querySelector("[data-testid=qr-canvas]")?.getClientRects().length,
+          );
+          const progressText =
+            document.querySelector("[data-testid=send-progress]")?.textContent ?? "";
+          return stopActive && (qrVisible || progressText.trim().length > 0);
         },
         undefined,
         { timeout: SEND_PROGRESS_TIMEOUT_MS },
       );
 
-      const stopVisible = await page.evaluate(() => {
-        const stop = document.querySelector("[data-testid=btn-stop]");
-        return Boolean(stop && !stop.disabled && stop.getClientRects().length > 0);
-      });
-      assert(stopVisible, "stop button never became available");
       await scrollToTestId(page, "btn-stop");
-      await page.click("[data-testid=btn-stop]", { label: "stop sending text" });
+      await page.click("[data-testid=btn-stop]", { label: "stop sending" });
       await page.waitForFunction(
         () => {
           const stop = document.querySelector("[data-testid=btn-stop]");
-          return Boolean(stop && stop.disabled);
+          return !stop || Boolean(stop.disabled) || stop.getClientRects().length === 0;
         },
         undefined,
         { timeout: 10_000 },
       );
-      return "progress shown, sender stopped";
+      return "send started (no audible preflight), QR/progress rendered, stopped cleanly";
     });
 
-    // 5. Clipboard paste — best effort. Permission denial must not fail the suite.
+    // 5. Receive tab mode switcher (acoustic spectrum & optical viewfinder tabs present).
+    await check("receive-modes", async () => {
+      await page.waitForSelector("[data-testid=tab-receive]", { timeout: 10_000, state: "visible" });
+      await scrollToTestId(page, "tab-receive");
+      await page.click("[data-testid=tab-receive]", { label: "open receive tab" });
+      await page.waitForSelector("[data-testid=receive-mode-acoustic]", {
+        timeout: 10_000,
+        state: "visible",
+      });
+      await page.waitForSelector("[data-testid=receive-mode-optical]", {
+        timeout: 10_000,
+        state: "visible",
+      });
+      await page.click("[data-testid=receive-mode-optical]", { label: "switch to optical receive" });
+      await page.click("[data-testid=receive-mode-acoustic]", {
+        label: "switch back to acoustic receive",
+      });
+      return "receive-mode-acoustic and receive-mode-optical verified";
+    });
+
+    // 6. Clipboard paste — best effort. Permission denial must not fail the suite.
     await check("clipboard-paste", async () => {
+      await page.click("[data-testid=tab-send]", { label: "return to send tab" });
       const permissions = ["clipboardReadWrite", "clipboardSanitizedWrite"];
       try {
-        // ego-browser exposes Browser-domain commands through page.cdp.
         await page.cdp("Browser.grantPermissions", { permissions, origin: APP_URL });
       } catch (error) {
         return `SKIP: clipboard permission unavailable (${error.message})`;
@@ -335,7 +373,10 @@ async function run() {
       } catch (error) {
         return `SKIP: cannot seed clipboard (${error.message})`;
       }
-      await page.waitForSelector("[data-testid=btn-paste-clipboard]", { timeout: 10_000, state: "visible" });
+      await page.waitForSelector("[data-testid=btn-paste-clipboard]", {
+        timeout: 10_000,
+        state: "visible",
+      });
       await scrollToTestId(page, "btn-paste-clipboard");
       await page.click("[data-testid=btn-paste-clipboard]", { label: "paste clipboard" });
       await page.waitForTimeout(1_000);
@@ -347,8 +388,25 @@ async function run() {
       }
       return "clipboard text pasted into composer";
     });
+
+    // 7. Strict runtime error gate.
+    await check("no-runtime-errors", async () => {
+      const captured = await page.evaluate(
+        () => window.__sonicdropE2eErrors ?? { pageErrors: [], consoleErrors: [] },
+      );
+      const allPageErrors = [...pageErrors, ...(captured.pageErrors ?? [])];
+      const allConsoleErrors = [...consoleErrors, ...(captured.consoleErrors ?? [])];
+      assert(
+        allPageErrors.length === 0,
+        `uncaught pageerror(s): ${allPageErrors.slice(0, 5).join(" | ")}`,
+      );
+      assert(
+        allConsoleErrors.length === 0,
+        `console.error(s): ${allConsoleErrors.slice(0, 5).join(" | ")}`,
+      );
+      return "0 page errors, 0 console errors";
+    });
   } finally {
-    // Screenshot even when a required check failed.
     try {
       if (page) {
         const shot = await page.screenshot({ path: SHOT_PATH });
@@ -378,7 +436,9 @@ async function run() {
     console.log(`E2E_RESULT ${JSON.stringify(result)}`);
 
     if (failed.length > 0) {
-      log(`FAIL ${failed.length} required check(s) failed: ${failed.map((entry) => entry.name).join(", ")}`);
+      log(
+        `FAIL ${failed.length} required check(s) failed: ${failed.map((entry) => entry.name).join(", ")}`,
+      );
     } else {
       log("PASS all required checks passed");
     }

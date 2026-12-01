@@ -1,20 +1,22 @@
 /**
- * Always-on sound receiver.
+ * Always-on ultrasonic receiver service living outside React.
  *
- * The receive session lives outside React so switching tabs (or opening the
- * send/light panels) does not stop the microphone. The UI observes it through
- * the store; `ReceivePanel` and the header banner start/stop it.
+ * Keeps microphone listening alive across tab switches (`发送` <-> `接收`),
+ * automatically pauses during local ultrasonic playback to prevent self-decoding
+ * and iOS Safari VPIO duplex mode, streams live 18–22 kHz spectrum telemetry,
+ * and exposes the 2-second hardware self-check.
  */
+
 import * as engine from "./engine";
 import { deriveReceiveHealth } from "./receive-health";
 import { useAppStore } from "./store";
-import type { ReceiveController } from "./types";
+import type { AcousticReceiveController, HardwareDiagnosis } from "./types";
+import { acceptIncomingProgress, handleCompletedEnvelope } from "./useIncoming";
 import { formatMicError } from "./util";
-import { acceptComplete, acceptManifest, acceptProgress } from "./useIncoming";
 
 const AUTO_RECEIVE_KEY = "sonicdrop.autoReceive";
 
-let controller: ReceiveController | null = null;
+let controller: AcousticReceiveController | null = null;
 let pending: Promise<void> | null = null;
 let abort: AbortController | null = null;
 let resumeAfterPlayback = false;
@@ -54,7 +56,9 @@ function startHealthTimer(): void {
   stopHealthTimer();
   publishHealth();
   healthTimer = window.setInterval(publishHealth, 1000);
-  document.addEventListener("visibilitychange", publishHealth);
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", publishHealth);
+  }
 }
 
 function stopHealthListener(): void {
@@ -64,7 +68,7 @@ function stopHealthListener(): void {
   }
 }
 
-export function isSoundReceiveActive(): boolean {
+export function isAcousticReceiveActive(): boolean {
   return controller !== null;
 }
 
@@ -79,15 +83,17 @@ export function isAutoReceiveEnabled(): boolean {
 
 export function setAutoReceiveEnabled(enabled: boolean): void {
   try {
-    localStorage.setItem(AUTO_RECEIVE_KEY, enabled ? "on" : "off");
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(AUTO_RECEIVE_KEY, enabled ? "on" : "off");
+    }
   } catch {
     /* private mode */
   }
-  if (enabled) void startSoundReceive();
-  else void stopSoundReceive();
+  if (enabled) void startAcousticReceiveService();
+  else void stopAcousticReceiveService();
 }
 
-export async function startSoundReceive(): Promise<void> {
+export async function startAcousticReceiveService(): Promise<void> {
   if (controller) return;
   if (pending) return pending;
 
@@ -96,34 +102,40 @@ export async function startSoundReceive(): Promise<void> {
   store.setReceiveError(null);
   store.resetReceiveTelemetry();
   publishHealth();
+
   const localAbort = new AbortController();
   abort = localAbort;
 
   pending = (async () => {
     try {
-      const active = await engine.startSoundReceive(
+      const active = await engine.startAcousticReceive(
         {
           onLevel: (level) => {
             const state = useAppStore.getState();
             state.noteReceiveAudio(level);
             state.setLevel(level);
           },
+          onSpectrum: (snapshot) => {
+            useAppStore.getState().setSpectrum(snapshot);
+          },
           onStats: (stats) => {
             const state = useAppStore.getState();
             state.noteReceiveFrame(stats.framesSeen, stats.framesDecoded);
             state.setReceiveStats(stats);
           },
-          onManifest: (manifest) => {
-            useAppStore.getState().noteReceivePacket();
-            acceptManifest(manifest);
-          },
           onProgress: (progress) => {
             useAppStore.getState().noteReceivePacket();
-            acceptProgress(progress);
+            acceptIncomingProgress(
+              "acoustic",
+              progress.msgId,
+              progress.received,
+              progress.required,
+              progress.transferLength,
+            );
           },
-          onComplete: (message) => {
+          onEnvelope: (envelopeBytes, msgId) => {
             useAppStore.getState().noteReceivePacket();
-            void acceptComplete(message);
+            void handleCompletedEnvelope(envelopeBytes, "acoustic", msgId);
           },
           onError: (message) => {
             const state = useAppStore.getState();
@@ -131,9 +143,7 @@ export async function startSoundReceive(): Promise<void> {
             state.pushToast(message, "error");
             state.setListening(false);
             state.setLevel(0);
-            // Release the capture graph. Dropping the reference alone left the
-            // microphone, AudioContext and worker alive with no way to reach
-            // them (stopSoundReceive had already lost the handle).
+            state.setSpectrum(null);
             const failed = controller;
             controller = null;
             lastFailure = message;
@@ -143,17 +153,19 @@ export async function startSoundReceive(): Promise<void> {
         },
         { signal: localAbort.signal },
       );
+
       if (localAbort.signal.aborted) {
         await active.stop().catch(() => undefined);
         return;
       }
+
       controller = active;
       lastFailure = null;
       const state = useAppStore.getState();
       state.setListening(true);
       state.setReceiveError(null);
       startHealthTimer();
-    } catch (error) {
+    } catch (error: unknown) {
       if (localAbort.signal.aborted) return;
       const message = error instanceof Error ? error.message : formatMicError(error);
       const state = useAppStore.getState();
@@ -172,7 +184,7 @@ export async function startSoundReceive(): Promise<void> {
   return pending;
 }
 
-export async function stopSoundReceive(): Promise<void> {
+export async function stopAcousticReceiveService(): Promise<void> {
   stopHealthListener();
   abort?.abort();
   abort = null;
@@ -187,30 +199,41 @@ export async function stopSoundReceive(): Promise<void> {
   if (active) await active.stop().catch(() => undefined);
 }
 
-/** User-gesture retry for a dead capture graph. */
-export async function restartSoundReceive(): Promise<void> {
-  await stopSoundReceive();
-  await startSoundReceive();
+/** Run the 2-second ultrasonic microphone hardware self-check (starts mic if needed). */
+export async function runUltrasonicHardwareCheck(): Promise<HardwareDiagnosis | null> {
+  const store = useAppStore.getState();
+  if (store.hwCheckRunning) return null;
+  store.setHwCheckRunning(true);
+  try {
+    if (!controller) {
+      await startAcousticReceiveService();
+    }
+    if (!controller) {
+      return null;
+    }
+    const diagnosis = await controller.runHardwareCheck();
+    useAppStore.getState().setHwDiagnosis(diagnosis);
+    return diagnosis;
+  } finally {
+    useAppStore.getState().setHwCheckRunning(false);
+  }
 }
 
-/** Stop listening while this device plays sound (avoids decoding our own speaker). */
-export function pauseSoundReceiveForPlayback(): void {
+/** Pause listening while local speaker plays ultrasonic bursts (avoids self-decode & iOS VPIO). */
+export function pauseAcousticReceiveForPlayback(): void {
   if (!controller && !pending && !abort) return;
   resumeAfterPlayback = true;
-  void stopSoundReceive();
+  void stopAcousticReceiveService();
 }
 
-export function resumeSoundReceiveAfterPlayback(): void {
+export function resumeAcousticReceiveAfterPlayback(): void {
   if (!resumeAfterPlayback) return;
   resumeAfterPlayback = false;
-  if (isAutoReceiveEnabled()) void startSoundReceive();
+  if (isAutoReceiveEnabled()) void startAcousticReceiveService();
 }
 
-/**
- * Auto-start only when the browser already remembers mic permission. We never
- * pop a permission dialog on page load; first-time users tap the banner.
- */
-export async function maybeAutoStartSound(): Promise<void> {
+/** Auto-start listening silently when mic permission was already granted. */
+export async function maybeAutoStartAcousticReceive(): Promise<void> {
   if (controller || pending) return;
   if (!isAutoReceiveEnabled()) return;
   if (lastFailure !== null) return;
@@ -223,17 +246,12 @@ export async function maybeAutoStartSound(): Promise<void> {
   } catch {
     return;
   }
-  await startSoundReceive();
+  await startAcousticReceiveService();
 }
 
-/** Latest start failure, for the header banner / panel. */
-export function soundReceiveFailure(): string | null {
-  return lastFailure;
-}
-
-/** Test-only: tear down module state between jsdom cases. */
-export async function resetSoundReceiveForTests(): Promise<void> {
-  await stopSoundReceive();
+/** Test-only teardown between jsdom runs. */
+export async function resetAcousticReceiveForTests(): Promise<void> {
+  await stopAcousticReceiveService();
   lastFailure = null;
   resumeAfterPlayback = false;
 }

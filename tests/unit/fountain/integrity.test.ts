@@ -1,11 +1,16 @@
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import {
   FOUNTAIN_MTU,
   FountainAssembler,
   FountainMessage,
   buildFountainPacket,
+  ensureRaptorQ,
   parseFountainPacket,
 } from "../../../src/core/fountain";
+
+beforeAll(async () => {
+  await ensureRaptorQ();
+});
 
 /**
  * Regression tests for the integrity and framing holes found in review.

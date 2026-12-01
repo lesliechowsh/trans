@@ -1,14 +1,32 @@
 import { clamp } from "../app/util";
+import {
+  MIN_SUPPORTED_SAMPLE_RATE,
+  MAX_SUPPORTED_SAMPLE_RATE,
+} from "../core/acoustic";
+import {
+  analyzeUltrasonicSpectrum,
+  type UltrasonicSpectrumSnapshot,
+} from "./spectrum";
 
 export interface MicCaptureOptions {
-  onSamples: (samples: Float32Array) => void;
+  onSamples: (samples: Float32Array, sampleRate: number) => void;
   onLevel?: (level: number) => void;
+  onSpectrum?: (snapshot: UltrasonicSpectrumSnapshot) => void;
   onError?: (error: Error) => void;
   /** Defaults to the public worklet processed by Vite. */
   workletUrl?: string;
+  /** Interval in ms for optional spectrum snapshots (default 120 ms when `onSpectrum` is set). */
+  spectrumIntervalMs?: number;
 }
 
 type AudioContextCtor = new (options?: AudioContextOptions) => AudioContext;
+
+/** Extended MediaTrackConstraints with non-standard `voiceIsolation` supported on Chromium/Safari. */
+interface UltrasonicAudioTrackConstraints extends MediaTrackConstraints {
+  voiceIsolation?: boolean;
+}
+
+const ANALYSER_FFT_SIZE = 4096;
 
 function getAudioContextCtor(): AudioContextCtor | null {
   if (typeof window === "undefined") return null;
@@ -32,17 +50,22 @@ export function levelFromSamples(samples: Float32Array): number {
 }
 
 /**
- * Captures 48 kHz mono PCM from the microphone via an AudioWorklet.
- * Echo cancellation, noise suppression and AGC are disabled so the modem
- * sees the raw acoustic waveform.
+ * Captures 44.1–96 kHz (ideally 48 kHz) mono PCM from the microphone via an
+ * AudioWorklet (`pcm-tap.worklet.js`, 4096-sample blocks) and attaches a
+ * 4096-pt AnalyserNode for live 18–22 kHz ultrasonic spectrum / SNR telemetry.
+ * Echo cancellation, noise suppression, AGC and voice isolation are disabled so
+ * the ultrasonic modem sees the raw high-frequency waveform.
  */
 export class MicCapture {
   private options: MicCaptureOptions;
   private stream: MediaStream | null = null;
   private ctx: AudioContext | null = null;
   private sourceNode: MediaStreamAudioSourceNode | null = null;
+  private analyserNode: AnalyserNode | null = null;
   private workletNode: AudioWorkletNode | null = null;
   private sinkGain: GainNode | null = null;
+  private spectrumTimer: number | null = null;
+  private freqBuffer: Float32Array<ArrayBuffer> | null = null;
   private running = false;
 
   constructor(options: MicCaptureOptions) {
@@ -51,6 +74,21 @@ export class MicCapture {
 
   get active(): boolean {
     return this.running;
+  }
+
+  get sampleRate(): number {
+    return this.ctx ? Math.round(this.ctx.sampleRate) : 0;
+  }
+
+  get analyser(): AnalyserNode | null {
+    return this.analyserNode;
+  }
+
+  /** Capture an on-demand ultrasonic spectrum snapshot from the live AnalyserNode. */
+  getSpectrumSnapshot(): UltrasonicSpectrumSnapshot | null {
+    if (!this.analyserNode || !this.ctx || !this.freqBuffer) return null;
+    this.analyserNode.getFloatFrequencyData(this.freqBuffer);
+    return analyzeUltrasonicSpectrum(this.freqBuffer, this.ctx.sampleRate);
   }
 
   async start(): Promise<void> {
@@ -78,6 +116,10 @@ export class MicCapture {
 
     let stream: MediaStream | null = null;
     let ctx: AudioContext | null = null;
+    let sourceNode: MediaStreamAudioSourceNode | null = null;
+    let analyserNode: AnalyserNode | null = null;
+    let workletNode: AudioWorkletNode | null = null;
+    let sinkGain: GainNode | null = null;
     let gotFirstBlock: (() => void) | null = null;
     const firstBlock = new Promise<void>((resolve) => {
       gotFirstBlock = resolve;
@@ -85,40 +127,59 @@ export class MicCapture {
 
     try {
       // Create the context synchronously inside the click handler, before the
-      // permission prompt / async work, so Safari treats it as
-      // gesture-initiated and does not leave capture silently suspended.
-      ctx = new Ctor({ sampleRate: 48_000, latencyHint: "interactive" });
-      if (Math.round(ctx.sampleRate) !== 48_000) {
+      // permission prompt / async work, so Safari treats it as gesture-initiated.
+      // Prefer 48 kHz, gracefully falling back to native hardware rate (e.g. 44.1 kHz).
+      try {
+        ctx = new Ctor({ sampleRate: 48_000, latencyHint: "interactive" });
+      } catch {
+        ctx = new Ctor({ latencyHint: "interactive" });
+      }
+
+      const actualSampleRate = Math.round(ctx.sampleRate);
+      if (
+        actualSampleRate < MIN_SUPPORTED_SAMPLE_RATE ||
+        actualSampleRate > MAX_SUPPORTED_SAMPLE_RATE
+      ) {
         throw new Error(
-          `当前设备的音频采样率为 ${Math.round(ctx.sampleRate)} Hz，而声音传输需要 48000 Hz。` +
-            "该设备暂不支持声音接收，请改用光码传输。",
+          `当前设备的音频采样率为 ${actualSampleRate} Hz，超声波接收需要 44.1–96 kHz。` +
+            "请改用光码传输。",
         );
       }
 
+      const audioConstraints: UltrasonicAudioTrackConstraints = {
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+        voiceIsolation: false,
+        channelCount: 1,
+        sampleRate: { ideal: 48_000 },
+      };
+
       stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: false,
-          noiseSuppression: false,
-          autoGainControl: false,
-          channelCount: 1,
-          sampleRate: { ideal: 48_000 },
-        },
+        audio: audioConstraints,
         video: false,
       });
 
       await ctx.audioWorklet.addModule(this.options.workletUrl ?? "/pcm-tap.worklet.js");
 
-      const sourceNode = ctx.createMediaStreamSource(stream);
-      const workletNode = new AudioWorkletNode(ctx, "pcm-tap", {
+      sourceNode = ctx.createMediaStreamSource(stream);
+      analyserNode = ctx.createAnalyser();
+      analyserNode.fftSize = ANALYSER_FFT_SIZE;
+      analyserNode.smoothingTimeConstant = 0.2;
+
+      workletNode = new AudioWorkletNode(ctx, "pcm-tap", {
         numberOfInputs: 1,
         numberOfOutputs: 1,
         outputChannelCount: [1],
         channelCount: 1,
         channelCountMode: "explicit",
       });
+
       // A muted sink keeps the processing graph alive in every browser.
-      const sinkGain = ctx.createGain();
+      sinkGain = ctx.createGain();
       sinkGain.gain.value = 0;
+
+      sourceNode.connect(analyserNode);
       sourceNode.connect(workletNode);
       workletNode.connect(sinkGain);
       sinkGain.connect(ctx.destination);
@@ -128,7 +189,7 @@ export class MicCapture {
         if (!(data instanceof Float32Array)) return;
         gotFirstBlock?.();
         try {
-          this.options.onSamples(data);
+          this.options.onSamples(data, actualSampleRate);
           this.options.onLevel?.(levelFromSamples(data));
         } catch (error) {
           this.options.onError?.(error instanceof Error ? error : new Error(String(error)));
@@ -139,9 +200,6 @@ export class MicCapture {
       };
 
       await ctx.resume().catch(() => undefined);
-      // resume() can resolve while the context is still suspended (some
-      // Safari/iOS states). Reporting "listening" in that state is the silent
-      // failure we must never repeat.
       if (ctx.state !== "running") {
         throw new Error(
           `麦克风音频上下文未能启动（${ctx.state}）。请点一下页面后重试，并检查系统是否允许浏览器使用麦克风。`,
@@ -162,23 +220,41 @@ export class MicCapture {
       this.stream = stream;
       this.ctx = ctx;
       this.sourceNode = sourceNode;
+      this.analyserNode = analyserNode;
       this.workletNode = workletNode;
       this.sinkGain = sinkGain;
+      this.freqBuffer = new Float32Array(new ArrayBuffer(analyserNode.frequencyBinCount * 4));
       this.running = true;
+
+      if (this.options.onSpectrum) {
+        const intervalMs = Math.max(50, this.options.spectrumIntervalMs ?? 120);
+        this.spectrumTimer = window.setInterval(() => {
+          const snap = this.getSpectrumSnapshot();
+          if (snap) this.options.onSpectrum?.(snap);
+        }, intervalMs);
+      }
     } catch (error) {
-      if (this.workletNode) this.workletNode.port.onmessage = null;
+      if (workletNode) {
+        workletNode.port.onmessage = null;
+        workletNode.port.onmessageerror = null;
+      }
       try {
-        this.workletNode?.disconnect();
+        workletNode?.disconnect();
       } catch {
         /* ignore */
       }
       try {
-        this.sourceNode?.disconnect();
+        analyserNode?.disconnect();
       } catch {
         /* ignore */
       }
       try {
-        this.sinkGain?.disconnect();
+        sourceNode?.disconnect();
+      } catch {
+        /* ignore */
+      }
+      try {
+        sinkGain?.disconnect();
       } catch {
         /* ignore */
       }
@@ -190,12 +266,21 @@ export class MicCapture {
 
   async stop(): Promise<void> {
     this.running = false;
+    if (this.spectrumTimer !== null) {
+      window.clearInterval(this.spectrumTimer);
+      this.spectrumTimer = null;
+    }
     if (this.workletNode) {
       this.workletNode.port.onmessage = null;
       this.workletNode.port.onmessageerror = null;
     }
     try {
       this.workletNode?.disconnect();
+    } catch {
+      /* ignore */
+    }
+    try {
+      this.analyserNode?.disconnect();
     } catch {
       /* ignore */
     }
@@ -210,8 +295,10 @@ export class MicCapture {
       /* ignore */
     }
     this.workletNode = null;
+    this.analyserNode = null;
     this.sourceNode = null;
     this.sinkGain = null;
+    this.freqBuffer = null;
 
     this.stream?.getTracks().forEach((track) => track.stop());
     this.stream = null;

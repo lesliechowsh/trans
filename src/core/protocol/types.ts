@@ -1,15 +1,94 @@
 /**
- * Shared types for the SonicDrop link layer.
+ * Shared contract types for SonicDrop core (`pipeline`, `fountain`, `acoustic`,
+ * `optical`) and UI (`app`).
  *
- * These mirror `docs/CONTRACTS.md` exactly; keep them in sync with the contract.
+ * Pure TypeScript types — zero runtime code, zero DOM dependencies, zero `any`.
  */
+
+/* ------------------------------------------------------------------ *
+ * Unified v3 payload & transport contracts
+ * ------------------------------------------------------------------ */
+
+export type PayloadKind = "text" | "image" | "file" | "bundle";
+
+export type TextSubkind = "url" | "otp" | "code" | "json" | "text";
+
+export interface TransportAdvice {
+  recommended: TransportKind;
+  reason: string;
+  acousticEtaSec: Record<AcousticProfileId, number>;
+  opticalEtaSec: Record<OpticalDensityId, number>;
+  acousticAllowed: boolean;
+  acousticHardCapBytes: number;
+}
+
+export interface PayloadMetadata {
+  kind: PayloadKind;
+  name?: string;
+  mime?: string;
+  createdAt: number;
+  fileCount?: number;
+  originalBytes: number;
+  compressedBytes: number;
+  compression: "none" | "deflate";
+  encrypted: boolean;
+}
+
+export interface DecodedFileEntry {
+  name: string;
+  data: Uint8Array;
+  mime?: string;
+}
+
+export interface DecodedPayload {
+  metadata: PayloadMetadata;
+  data: Uint8Array;
+  text?: string;
+  sha256: string;
+  files?: DecodedFileEntry[];
+}
+
+export type TransportKind = "acoustic" | "optical";
+
+export type AcousticProfileId =
+  | "ultra-silent"
+  | "high-silent"
+  | "fast-silent"
+  | "robust-silent";
+
+export type OpticalDensityId = "robust" | "balanced" | "turbo";
+
+export type TransferPhase =
+  | "scanning"
+  | "receiving"
+  | "verifying"
+  | "complete"
+  | "error";
+
+export interface TransferProgress {
+  transport: TransportKind;
+  messageId: number;
+  receivedSymbols: number;
+  requiredSymbols: number;
+  totalBytes: number;
+  bytesPerSec: number;
+  fps?: number;
+  snrDb?: number;
+  etaSec?: number;
+  phase: TransferPhase;
+}
+
+/* ------------------------------------------------------------------ *
+ * Legacy v2 fountain/app compatibility types (retained during Stage 1-3
+ * migration so existing fountain & app modules stay type-compatible).
+ * ------------------------------------------------------------------ */
 
 /** Manifest carried in the payload of a manifest packet (UTF-8 JSON on the wire). */
 export interface Manifest {
   v: 1 | 2;
   /** Matches the packet header msgId. */
   msgId: number;
-  kind: "text" | "file" | "image";
+  kind: PayloadKind;
   /** Display filename, e.g. "clipboard.txt". */
   name: string;
   /** MIME type, e.g. "text/plain", "image/png". */

@@ -1,5 +1,5 @@
 /**
- * Semantic mutants for SonicDrop.
+ * Semantic mutants for SonicDrop 2.0.
  *
  * Contract:
  *   { id, file, find, replace, tests, description }
@@ -9,237 +9,263 @@
  * - `replace` is the replacement text (string or `$1`-style for regex).
  * - `tests` are file paths or Bun globs. Mutants run only those tests, with
  *   `vitest run --bail=1`, after a passing baseline for the same set.
- * - `fallbackTests` (optional) is used only when `tests` resolves to no files,
- *   e.g. integration transports until dedicated FEC/modem unit tests exist.
- * - A mutant is only added when the current source actually contains the target
- *   expression. Source files that do not exist yet are reported as PENDING by the
- *   harness (exit 2), never silently skipped.
- *
- * Mutation policy (see scripts/README.md):
+ * - Mutation policy:
  *   - Each functional mutant must be KILLED by its listed tests.
- *   - The harness adds a whitespace-only control mutant that must SURVIVE.
+ *   - `scripts/mutation-check.mjs` appends a whitespace-only control mutant
+ *     that must SURVIVE.
  *   - Prefer mutations that preserve types (runtime behaviour changes only), so
  *     Vitest exercises the behaviour rather than failing on a syntax error.
  */
 
 export const MUTANTS = [
+  /* ------------------------------------------------------------------ *
+   * Acoustic true-inaudibility & framing invariants (5)
+   * ------------------------------------------------------------------ */
   {
-    id: "protocol-crc-validation-bypassed",
-    file: "src/core/protocol/packet.ts",
-    find: "if (storedCrc !== computedCrc) return null;",
-    replace: "if (storedCrc !== computedCrc) { /* mutant: CRC validation bypassed */ }",
-    tests: ["tests/unit/protocol/packet.test.ts"],
-    description: "parsePacket accepts a packet whose stored CRC does not match (corruption goes undetected)",
-  },
-  {
-    id: "protocol-crc-written-little-endian",
-    file: "src/core/protocol/packet.ts",
-    find: "  writeU32(out, 16, crc);",
-    replace:
-      "  // mutant: CRC serialized little-endian instead of big-endian\n" +
-      "  out[16] = crc & 0xff;\n" +
-      "  out[17] = (crc >>> 8) & 0xff;\n" +
-      "  out[18] = (crc >>> 16) & 0xff;\n" +
-      "  out[19] = (crc >>> 24) & 0xff;",
-    tests: ["tests/unit/protocol/packet.test.ts"],
-    description: "buildPacket writes the CRC32 field little-endian instead of big-endian",
-  },
-  {
-    id: "protocol-chunk-seq-off-by-one",
-    file: "src/core/protocol/message.ts",
+    id: "acoustic-burst-envelope-fades-silence-instead-of-burst",
+    file: "src/core/acoustic/conditioning.ts",
     find:
-      "      buildPacket({\n" +
-      "        msgId: manifest.msgId,\n" +
-      "        seq,\n" +
-      "        total: manifest.chunks,",
-    replace:
-      "      buildPacket({\n" +
-      "        msgId: manifest.msgId,\n" +
-      "        seq: seq + 1,\n" +
-      "        total: manifest.chunks,",
-    tests: ["tests/unit/protocol/message.test.ts"],
-    description: "first data chunk is labelled seq=1 instead of seq=0 (assembler loses chunk 0)",
-  },
-  {
-    id: "protocol-payload-capacity-check-removed",
-    file: "src/core/protocol/packet.ts",
-    find:
-      "  if (p.payload.length > PROTOCOL.maxPayload) {\n" +
-      "    throw new RangeError(\n" +
-      "      `payload is ${p.payload.length} bytes; maximum is ${PROTOCOL.maxPayload}`,\n" +
-      "    );\n" +
+      "  for (let i = 0; i < out.length; i++) {\n" +
+      "    if (Math.abs(out[i]!) > ACTIVE_SAMPLE_EPS) {\n" +
+      "      firstActive = i;\n" +
+      "      break;\n" +
+      "    }\n" +
       "  }",
-    replace: "  // mutant: payload capacity check removed",
-    tests: ["tests/unit/protocol/packet.test.ts"],
-    description: "buildPacket no longer rejects payloads larger than 1317 bytes",
+    replace:
+      "  firstActive = 0; // mutant: fade leading silence instead of actual burst onset",
+    tests: ["tests/unit/acoustic/conditioning.test.ts"],
+    description:
+      "applyBurstEnvelope fades index 0 instead of locating the real non-zero burst edge, leaving an audible onset click",
+  },
+  {
+    id: "acoustic-highpass-filter-bypassed",
+    file: "src/core/acoustic/conditioning.ts",
+    find:
+      "  let buf = padded;\n" +
+      "  for (const q of BUTTERWORTH_4TH_Q) {\n" +
+      "    const coeffs = designHighPassBiquad(clampedCutoff, sampleRate, q);\n" +
+      "    buf = runBiquadBackward(runBiquadForward(buf, coeffs), coeffs);\n" +
+      "  }",
+    replace: "  const buf = padded; // mutant: 4th-order Butterworth HPF bypassed",
+    tests: ["tests/unit/acoustic/conditioning.test.ts"],
+    description:
+      "applyUltrasonicHighPass skips the cascaded Butterworth filter, allowing audible sub-17.5 kHz energy through",
+  },
+  {
+    id: "acoustic-linear-ceiling-removed",
+    file: "src/core/acoustic/conditioning.ts",
+    find:
+      "    if (peak > ceiling) {\n" +
+      "      const scale = ceiling / peak;\n" +
+      "      for (let i = 0; i < out.length; i++) {\n" +
+      "        out[i] = out[i]! * scale;\n" +
+      "      }\n" +
+      "    }",
+    replace: "    if (peak > ceiling) { /* mutant: linear peak ceiling disabled */ }",
+    tests: ["tests/unit/acoustic/conditioning.test.ts"],
+    description:
+      "applyUltrasonicHighPass does not enforce the linear peak ceiling, allowing speaker clipping and audible IMD",
+  },
+  {
+    id: "acoustic-volume-cap-removed",
+    file: "src/core/acoustic/profiles.ts",
+    find: "  return Math.min(MAX_SAFE_VOLUME, Math.max(MIN_SAFE_VOLUME, Math.round(volume)));",
+    replace:
+      "  return Math.max(MIN_SAFE_VOLUME, Math.round(volume)); // mutant: MAX_SAFE_VOLUME cap removed",
+    tests: ["tests/unit/acoustic/profiles.test.ts"],
+    description:
+      "clampSafeVolume allows drive levels above MAX_SAFE_VOLUME (25), causing speaker nonlinearity",
+  },
+  {
+    id: "acoustic-frame-crc-check-bypassed",
+    file: "src/core/acoustic/framing.ts",
+    find: "  if (expectedCrc !== actualCrc) {\n    return null;\n  }",
+    replace: "  if (expectedCrc !== actualCrc) { /* mutant: acoustic frame CRC32 bypassed */ }",
+    tests: ["tests/unit/acoustic/framing.test.ts"],
+    description:
+      "decodeAcousticFrame accepts corrupted ultrasonic frames whose CRC32 does not match",
   },
 
+  /* ------------------------------------------------------------------ *
+   * Optical Base45, SD2 framing & density invariants (4)
+   * ------------------------------------------------------------------ */
   {
-    id: "protocol-assembler-hash-comparison-inverted",
-    file: "src/core/protocol/assembler.ts",
+    id: "optical-base45-canonical-check-removed",
+    file: "src/core/optical/base45.ts",
     find:
-      "    if (sha256Hex(data) !== manifest.sha256) {\n" +
-      "      this.clearChunks(state);\n" +
-      "      return errorEvent(manifest.msgId, \"hash-mismatch\");\n" +
+      "  if (rawBase45Encode(decoded) !== text) {\n" +
+      "    throw new Error(\"non-canonical base45 sequence (value overflow)\");\n" +
+      "  }",
+    replace: "  // mutant: canonical RFC 9285 Base45 round-trip check removed",
+    tests: ["tests/unit/optical/codec.test.ts"],
+    description:
+      "fromBase45 silently accepts non-canonical overflow triplets like 'ZZZ' instead of throwing",
+  },
+  {
+    id: "optical-single-frame-crc-bypassed",
+    file: "src/core/optical/framing.ts",
+    find: "    if (storedCrc !== computedCrc) return null;",
+    replace: "    if (storedCrc !== computedCrc) { /* mutant: SD2S CRC32 bypassed */ }",
+    tests: ["tests/unit/optical/codec.test.ts"],
+    description:
+      "decodeOpticalText accepts a corrupted SD2S single-frame QR payload whose CRC32 fails",
+  },
+  {
+    id: "optical-foreign-qr-prefix-accepted",
+    file: "src/core/optical/framing.ts",
+    find: "  } else {\n    return null;\n  }",
+    replace:
+      "  } else {\n    kind = \"fountain\";\n    body = text;\n  } // mutant: foreign QR accepted without SD2 prefix",
+    tests: ["tests/unit/optical/codec.test.ts"],
+    description:
+      "decodeOpticalText attempts to decode foreign QR strings lacking the SD2S:/SD2F: prefix",
+  },
+  {
+    id: "optical-turbo-mtu-misaligned",
+    file: "src/core/optical/presets.ts",
+    find: "    mtu: 1096,",
+    replace: "    mtu: 1100, // mutant: turbo MTU not 8-byte aligned for RaptorQ",
+    tests: ["tests/unit/optical/presets.test.ts"],
+    description:
+      "optical turbo preset uses an unaligned 1100-byte MTU instead of 8-byte-aligned 1096",
+  },
+
+  /* ------------------------------------------------------------------ *
+   * Unified v3 payload pipeline security & integrity invariants (9)
+   * ------------------------------------------------------------------ */
+  {
+    id: "pipeline-deflate-bomb-guard-disabled",
+    file: "src/core/pipeline/compress.ts",
+    find:
+      "    if (totalBytes > maxBytes) {\n" +
+      "      throw new DecompressionLimitError(totalBytes, maxBytes);\n" +
       "    }",
     replace:
-      "    if (sha256Hex(data) === manifest.sha256) {\n" +
-      "      this.clearChunks(state);\n" +
-      "      return errorEvent(manifest.msgId, \"hash-mismatch\");\n" +
+      "    if (false) {\n" +
+      "      throw new DecompressionLimitError(totalBytes, maxBytes);\n" +
       "    }",
-    tests: ["tests/unit/protocol/assembler.test.ts"],
+    tests: ["tests/unit/pipeline/compress.test.ts"],
     description:
-      "finalize() rejects matching content and completes on a SHA-256 mismatch",
+      "safeInflate disables its max-decompressed-size ceiling, exposing the decoder to deflate bombs",
   },
   {
-    id: "fec-deinterleave-not-inverse",
-    file: "src/core/fec/index.ts",
-    find: "  for (let i = 0; i < CODED_BYTES; i++) out[i] = bytes[PERM[i]!]!;",
-    replace: "  for (let i = 0; i < CODED_BYTES; i++) out[PERM[i]!] = bytes[i]!;",
-    tests: ["tests/unit/fec/**/*.test.ts"],
-    fallbackTests: ["tests/unit/integration/transports.test.ts"],
+    id: "pipeline-incompressible-mime-ignored",
+    file: "src/core/pipeline/compress.ts",
+    find: "  if (data.length === 0 || opts.forceNone || isIncompressibleMime(opts.mime)) {",
+    replace:
+      "  if (data.length === 0 || opts.forceNone) { // mutant: incompressible MIME check removed",
+    tests: ["tests/unit/pipeline/compress.test.ts"],
     description:
-      "deinterleave() uses the forward permutation, so it is not the inverse of interleave()",
+      "smartCompress wastes CPU trying to deflate already-compressed MIME types such as image/jpeg",
   },
   {
-    id: "modem-frame-capacity-check-truncates",
-    file: "src/core/modem/tx.ts",
+    id: "pipeline-bundle-traversal-not-stripped",
+    file: "src/core/pipeline/bundle.ts",
+    find: "    if (stripped.length === 0 || /^\\.+$/.test(stripped)) {\n      continue;\n    }",
+    replace:
+      "    if (stripped.length === 0) {\n      continue;\n    } // mutant: path traversal segments (..) kept",
+    tests: ["tests/unit/pipeline/bundle.test.ts"],
+    description:
+      "safeFileName fails to strip '..' path-traversal segments from untrusted archive entries",
+  },
+  {
+    id: "pipeline-bundle-zip-bomb-guard-disabled",
+    file: "src/core/pipeline/bundle.ts",
+    find: "  const maxTotalBytes = opts.maxTotalBytes ?? MAX_BUNDLE_EXTRACTED_BYTES;",
+    replace:
+      "  const maxTotalBytes = Number.MAX_SAFE_INTEGER; // mutant: bundle extracted byte cap disabled",
+    tests: ["tests/unit/pipeline/bundle.test.ts"],
+    description:
+      "unbundleFiles ignores maxTotalBytes, allowing ZIP bombs to expand without bound",
+  },
+  {
+    id: "pipeline-bundle-file-limit-disabled",
+    file: "src/core/pipeline/bundle.ts",
     find:
-      "  if (payload.length > PHY_CAPACITY) {\n" +
-      "    throw new RangeError(\n" +
-      "      `encodeFrame: payload ${payload.length} > ${PHY_CAPACITY} bytes`,\n" +
-      "    );\n" +
+      "      if (declaredCount > maxFiles) {\n" +
+      "        throw new BundleLimitError(`Bundle exceeds file limit (${declaredCount} > ${maxFiles})`);\n" +
+      "      }",
+    replace:
+      "      if (false) {\n" +
+      "        throw new BundleLimitError(\"disabled\");\n" +
+      "      }",
+    tests: ["tests/unit/pipeline/bundle.test.ts"],
+    description:
+      "unbundleFiles disables maxFiles enforcement, allowing archives with unbounded entry counts",
+  },
+  {
+    id: "pipeline-crypto-wrong-passphrase-masked",
+    file: "src/core/pipeline/crypto.ts",
+    find: "  } catch {\n    throw new WrongPassphraseError();\n  }",
+    replace:
+      "  } catch {\n    return new Uint8Array(0); // mutant: wrong passphrase silently returns empty",
+    tests: ["tests/unit/pipeline/crypto.test.ts", "tests/unit/pipeline/pipeline.test.ts"],
+    description:
+      "decryptBytes swallows AES-GCM auth failures instead of throwing WrongPassphraseError",
+  },
+  {
+    id: "pipeline-envelope-reserved-flags-ignored",
+    file: "src/core/pipeline/envelope.ts",
+    find:
+      "  if ((flags & FLAG_RESERVED_MASK) !== 0) {\n" +
+      "    throw new EnvelopeError(\"Invalid envelope flags: reserved bits set\");\n" +
       "  }",
     replace:
-      "  // mutant: oversized payload silently truncated instead of rejected\n" +
-      "  if (payload.length > PHY_CAPACITY) payload = payload.subarray(0, PHY_CAPACITY);",
-    tests: ["tests/unit/modem/**/*.test.ts"],
-    fallbackTests: ["tests/unit/integration/transports.test.ts"],
+      "  if (false) {\n" +
+      "    throw new EnvelopeError(\"disabled\");\n" +
+      "  }",
+    tests: ["tests/unit/pipeline/envelope.test.ts"],
     description:
-      "encodeFrame truncates an oversized payload instead of throwing, so callers silently lose data",
+      "decodeEnvelope accepts envelopes with non-zero reserved flag bits",
   },
   {
-    id: "modem-qpsk-bit-mapping-flipped",
-    file: "src/core/modem/rx.ts",
+    id: "pipeline-unpack-sha256-check-bypassed",
+    file: "src/core/pipeline/index.ts",
     find:
-      "        const bitA = q < 0 ? 1 : 0;\n" +
-      "        const bitB = i < 0 ? 1 : 0;",
+      "  if (!constantTimeEqual(actualDigest, env.sha256)) {\n" +
+      "    throw new EnvelopeIntegrityError();\n" +
+      "  }",
     replace:
-      "        const bitA = i < 0 ? 1 : 0;\n" +
-      "        const bitB = q < 0 ? 1 : 0;",
-    tests: ["tests/unit/modem/**/*.test.ts"],
-    fallbackTests: ["tests/unit/integration/transports.test.ts"],
+      "  if (false) {\n" +
+      "    throw new EnvelopeIntegrityError();\n" +
+      "  }",
+    tests: ["tests/unit/pipeline/pipeline.test.ts"],
     description:
-      "QPSK demapper swaps I/Q bit assignment, decoding a different bit pair than was transmitted",
+      "unpackPayload skips end-to-end SHA-256 verification of the trailing envelope digest",
   },
   {
-    id: "app-sound-loopback-verification-skipped",
-    file: "src/app/loopback-actions.ts",
-    find: "    const report = await engine.runLoopback();",
-    replace: "    const report = { ...(await engine.runLoopback()), pass: true };",
-    tests: ["tests/unit/app/loopback.test.tsx"],
+    id: "pipeline-advisor-hard-cap-bypassed",
+    file: "src/core/pipeline/advisor.ts",
+    find: "  const acousticAllowed = compressedBytes <= ACOUSTIC_HARD_CAP_BYTES;",
+    replace: "  const acousticAllowed = true; // mutant: 4096 B ultrasonic hard cap disabled",
+    tests: ["tests/unit/pipeline/advisor.test.ts"],
     description:
-      "sound loopback result is forced to pass, so a failing self-test is shown as PASS",
+      "adviseTransport allows silent ultrasound above the 4096-byte compressed hard cap",
   },
+
+  /* ------------------------------------------------------------------ *
+   * RFC 6330 RaptorQ fountain link-layer invariants (5)
+   * ------------------------------------------------------------------ */
   {
-    id: "protocol-packet-magic-check-removed",
-    file: "src/core/protocol/packet.ts",
-    find: "  if (bytes[0] !== MAGIC_0 || bytes[1] !== MAGIC_1) return null;",
-    replace: "  // mutant: magic validation removed",
-    tests: ["tests/unit/protocol/packet.test.ts"],
-    description: "parsePacket accepts packets with a corrupt 'SD' magic (only CRC gates them)",
-  },
-  {
-    id: "protocol-packet-version-check-removed",
-    file: "src/core/protocol/packet.ts",
-    find: "  if (bytes[2] !== PROTOCOL_VERSION) return null;",
-    replace: "  // mutant: version validation removed",
-    tests: ["tests/unit/protocol/packet.test.ts"],
-    description: "parsePacket accepts unknown protocol versions when the CRC is valid",
-  },
-  {
-    id: "protocol-packet-reserved-check-removed",
-    file: "src/core/protocol/packet.ts",
-    find: "  if (reserved !== 0) return null;",
-    replace: "  // mutant: reserved-field validation removed",
-    tests: ["tests/unit/protocol/packet.test.ts"],
-    description: "parsePacket accepts non-zero reserved header bytes",
-  },
-  {
-    id: "message-inline-manifest-overflow-not-chunked",
-    file: "src/core/protocol/message.ts",
-    find:
-      "      } catch (error) {\n" +
-      "        if (!(error instanceof RangeError)) throw error;\n" +
-      "        inline = false;\n" +
-      "        manifest = buildManifest(false);\n" +
-      "      }",
-    replace:
-      "      } catch (error) {\n" +
-      "        if (!(error instanceof RangeError)) throw error;\n" +
-      "        // mutant: oversized inline manifest still throws\n" +
-      "        throw error;\n" +
-      "      }",
-    tests: ["tests/unit/protocol/message.test.ts"],
+    id: "fountain-crc-validation-bypassed",
+    file: "src/core/fountain/index.ts",
+    find: "  if (storedCrc !== computedCrc) return null;",
+    replace: "  if (storedCrc !== computedCrc) { /* mutant: fountain packet CRC32 bypassed */ }",
+    tests: ["tests/unit/fountain/fountain.test.ts"],
     description:
-      "JSON-escaped text that overflows the inline manifest throws instead of falling back to chunks",
-  },
-  {
-    id: "assembler-inline-manifest-keeps-pending",
-    file: "src/core/protocol/assembler.ts",
-    find:
-      "    if (manifest.chunks === 0) {\n" +
-      "      const stale = this.pending.get(packet.msgId);\n" +
-      "      if (stale !== undefined) {\n" +
-      "        this.pending.delete(packet.msgId);\n" +
-      "        // Data packets announced a chunked message, but this manifest claims\n" +
-      "        // inline/empty content. Inconsistent pair: reject rather than complete\n" +
-      "        // and leak the buffered state.\n" +
-      "        if (stale.total > 0) return errorEvent(packet.msgId, \"bad-packet\");\n" +
-      "      }\n" +
-      "      return this.completeWithoutChunks(manifest);\n" +
-      "    }",
-    replace:
-      "    // mutant: pending data is left behind and the inconsistency is accepted\n" +
-      "    if (manifest.chunks === 0) return this.completeWithoutChunks(manifest);",
-    tests: ["tests/unit/protocol/assembler.test.ts"],
-    description:
-      "an inline manifest completes while data-before-manifest state leaks for the same msgId",
-  },
-  {
-    id: "app-complete-without-manifest-not-upserted",
-    file: "src/app/useIncoming.ts",
-    find: "  state.addIncoming(item);\n  state.addHistory(historyItemFrom(item));",
-    replace: "  state.patchIncoming(item.id, { ...item });\n  state.addHistory(historyItemFrom(item));",
-    tests: ["tests/unit/app/receive.test.tsx"],
-    description:
-      "a message completed before its manifest is patched into a nonexistent card and stays invisible",
-  },
-  {
-    id: "app-light-scan-error-keeps-camera",
-    file: "src/app/engine.ts",
-    find: "      stopped = true;\n      release();\n      handlers.onError?.(",
-    replace: "      stopped = true;\n      handlers.onError?.(",
-    tests: ["tests/unit/app/engine-io.test.ts"],
-    description:
-      "a scan-loop exception leaves the camera track live with no way to stop it",
-  },
-  {
-    id: "app-send-restart-button-noop",
-    file: "src/app/components/SendPanel.tsx",
-    find:
-      "                onClick={() => {\n" +
-      "                  if (pending) startPlayback(pending);\n" +
-      "                }}",
-    replace: "                onClick={() => undefined}",
-    tests: ["tests/unit/app/app.test.tsx"],
-    description: "the stopped-send card's restart button does nothing, stranding prepared content",
+      "parseFountainPacket accepts a corrupted fountain packet whose CRC32 fails",
   },
   {
     id: "fountain-inline-hash-not-verified",
     file: "src/core/fountain/index.ts",
-    find: "    if (data.length !== manifest.size || sha256Hex(data) !== manifest.sha256) {\n      return { kind: \"error\", msgId: manifest.msgId, reason: \"hash-mismatch\" };\n    }",
-    replace: "    if (false) {\n      return { kind: \"error\", msgId: manifest.msgId, reason: \"hash-mismatch\" };\n    }",
+    find:
+      "    if (data.length !== manifest.size || sha256Hex(data) !== manifest.sha256) {\n" +
+      "      return { kind: \"error\", msgId: manifest.msgId, reason: \"hash-mismatch\" };\n" +
+      "    }",
+    replace:
+      "    if (false) {\n" +
+      "      return { kind: \"error\", msgId: manifest.msgId, reason: \"hash-mismatch\" };\n" +
+      "    }",
     tests: ["tests/unit/fountain/integrity.test.ts"],
     description:
       "inline text and empty payloads skip SHA-256, so the UI's integrity badge is a lie",
@@ -251,13 +277,19 @@ export const MUTANTS = [
     replace: "mtu < 1 || mtu > FOUNTAIN_MTU",
     tests: ["tests/unit/fountain/integrity.test.ts"],
     description:
-      "an mtu below raptorq's alignment lets a 28-byte packet trap the wasm decoder",
+      "an mtu below raptorq's alignment lets a small packet trap the wasm decoder",
   },
   {
     id: "fountain-symbol-length-not-checked",
     file: "src/core/fountain/index.ts",
-    find: "    if (packet.payload.length !== packet.mtu + 4) {\n      return { kind: \"error\", msgId: packet.msgId, reason: \"bad-packet\" };\n    }",
-    replace: "    if (false) {\n      return { kind: \"error\", msgId: packet.msgId, reason: \"bad-packet\" };\n    }",
+    find:
+      "    if (packet.payload.length !== packet.mtu + 4) {\n" +
+      "      return { kind: \"error\", msgId: packet.msgId, reason: \"bad-packet\" };\n" +
+      "    }",
+    replace:
+      "    if (false) {\n" +
+      "      return { kind: \"error\", msgId: packet.msgId, reason: \"bad-packet\" };\n" +
+      "    }",
     tests: ["tests/unit/fountain/integrity.test.ts"],
     description:
       "a symbol whose payload disagrees with mtu panics wasm and kills that msgId for good",
@@ -270,25 +302,5 @@ export const MUTANTS = [
     tests: ["tests/unit/fountain/integrity.test.ts"],
     description:
       "every msgId a scanner sees keeps a live decoder, so memory grows without bound",
-  },
-  {
-    id: "fec-interleaver-loses-subcarrier-spread",
-    file: "src/core/fec/index.ts",
-    // Disable the Fisher-Yates shuffle: PERM stays the identity, so a burst (or
-    // one dead subcarrier) stays inside a single RS block.
-    find: "  for (let i = n - 1; i > 0; i--) {",
-    replace: "  for (let i = 0; i > 0; i--) {",
-    tests: ["tests/unit/fec/interleaver.test.ts"],
-    description:
-      "a no-op interleaver leaves a burst (or one dead subcarrier) inside a single RS block",
-  },
-  {
-    id: "app-progress-unknown-total-shown-as-complete",
-    file: "src/app/useIncoming.ts",
-    find: "  const total = progress.total > 0 ? progress.total : (existing?.total ?? 0);",
-    replace: "  const total = Math.max(progress.total, 1);",
-    tests: ["tests/unit/app/receive.test.tsx"],
-    description:
-      "a progress event with unknown total is rendered as 100% and overwrites a correct total",
   },
 ];

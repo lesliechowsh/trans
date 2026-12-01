@@ -1,16 +1,23 @@
 import fc from "fast-check";
-import QRCode from "qrcode";
 import { describe, expect, it } from "vitest";
 import {
-  decodeQrTextToPacket,
-  encodePacketToQrText,
-  fromBase64Url,
-  toBase64Url,
+  BASE45_ALPHABET,
+  OPTICAL_FOUNTAIN_PREFIX,
+  OPTICAL_SINGLE_PREFIX,
+  decodeOpticalText,
+  encodeOpticalText,
+  fromBase45,
+  toBase45,
 } from "../../../src/core/optical";
-import { patternBytes, toHex } from "../protocol/helpers";
 
-function bufferBase64Url(bytes: Uint8Array): string {
-  return Buffer.from(bytes).toString("base64url");
+function patternBytes(length: number, seed: number): Uint8Array {
+  const out = new Uint8Array(length);
+  let state = seed >>> 0;
+  for (let i = 0; i < length; i++) {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    out[i] = (state >>> 24) & 0xff;
+  }
+  return out;
 }
 
 function allByteValues(): Uint8Array {
@@ -19,152 +26,153 @@ function allByteValues(): Uint8Array {
   return bytes;
 }
 
-describe("toBase64Url / fromBase64Url", () => {
-  it("encodes known vectors", () => {
-    expect(toBase64Url(new Uint8Array(0))).toBe("");
-    expect(toBase64Url(new Uint8Array([0]))).toBe("AA");
-    expect(toBase64Url(new Uint8Array([0, 0]))).toBe("AAA");
-    expect(toBase64Url(new Uint8Array([255]))).toBe("_w");
-    expect(toBase64Url(new Uint8Array([255, 255]))).toBe("__8");
-    expect(toBase64Url(new Uint8Array([0xfb, 0xff]))).toBe("-_8");
-    expect(toBase64Url(new TextEncoder().encode("Hello, SD!"))).toBe("SGVsbG8sIFNEIQ");
+describe("toBase45 / fromBase45 (strict RFC 9285)", () => {
+  it("matches official RFC 9285 test vectors", () => {
+    const enc = new TextEncoder();
+    expect(toBase45(new Uint8Array(0))).toBe("");
+    expect(toBase45(enc.encode("AB"))).toBe("BB8");
+    expect(toBase45(enc.encode("Hello!!"))).toBe("%69 VD92EX0");
+    expect(toBase45(enc.encode("base-45"))).toBe("UJCLQE7W581");
+    expect(toBase45(enc.encode("ietf!"))).toBe("QED8WEX0");
+
+    expect(fromBase45("")).toEqual(new Uint8Array(0));
+    expect(fromBase45("BB8")).toEqual(enc.encode("AB"));
+    expect(fromBase45("%69 VD92EX0")).toEqual(enc.encode("Hello!!"));
+    expect(fromBase45("UJCLQE7W581")).toEqual(enc.encode("base-45"));
+    expect(fromBase45("QED8WEX0")).toEqual(enc.encode("ietf!"));
   });
 
-  it("roundtrips every byte value and matches the Buffer oracle", () => {
-    const bytes = allByteValues();
-    const encoded = toBase64Url(bytes);
-    expect(encoded).toBe(bufferBase64Url(bytes));
-    expect(encoded).toMatch(/^[A-Za-z0-9_-]*$/);
-    expect(encoded).not.toContain("=");
-    expect(fromBase64Url(encoded)).toEqual(bytes);
+  it("handles canonical upper bounds (0xFF -> U5, 0xFFFF -> FGW)", () => {
+    expect(toBase45(new Uint8Array([0xff]))).toBe("U5");
+    expect(fromBase45("U5")).toEqual(new Uint8Array([0xff]));
+    expect(toBase45(new Uint8Array([0xff, 0xff]))).toBe("FGW");
+    expect(fromBase45("FGW")).toEqual(new Uint8Array([0xff, 0xff]));
   });
 
-  it("roundtrips edge lengths 0, 1, 2, 3, 4, 5, 6 and 1337", () => {
-    for (const length of [0, 1, 2, 3, 4, 5, 6, 1337]) {
-      const bytes = patternBytes(length, length + 17);
-      const encoded = toBase64Url(bytes);
-      expect(encoded, `length=${length}`).toBe(bufferBase64Url(bytes));
-      expect(fromBase64Url(encoded), `length=${length}`).toEqual(bytes);
+  it("rejects non-canonical overflow triplets and trailing pairs", () => {
+    // 65536 = 16 + 16*45 + 32*2025 -> "GGW" (overflows u16 by 1)
+    // 91124 -> "ZZZ" (base45-ts silently wraps without our canonical guard)
+    // 256 = 31 + 5*45 -> "V5" (overflows u8 by 1)
+    // 2024 -> "ZZ"
+    const overflows = ["ZZZ", "GGW", "V5", "ZZ", "BB8ZZZ", "BB8V5", ":::"];
+    for (const value of overflows) {
+      expect(() => fromBase45(value), `expected overflow rejection for ${value}`).toThrow(
+        /non-canonical/,
+      );
     }
   });
 
-  it("decodes correctly with the Buffer oracle for random inputs", () => {
+  it("rejects invalid lengths, out-of-alphabet chars, and wrong runtime types", () => {
+    expect(() => toBase45(null as unknown as Uint8Array)).toThrow(TypeError);
+    expect(() => fromBase45(123 as unknown as string)).toThrow(TypeError);
+
+    const invalid = ["A", "AAAA", "abc", "a!", "BB8\n", "BB8=", "éé"];
+    for (const value of invalid) {
+      expect(() => fromBase45(value), `expected throw for ${value}`).toThrow();
+    }
+  });
+
+  it("roundtrips all 256 byte values and uses strictly QR Alphanumeric characters", () => {
+    const bytes = allByteValues();
+    const encoded = toBase45(bytes);
+    for (const ch of encoded) {
+      expect(BASE45_ALPHABET.includes(ch)).toBe(true);
+    }
+    expect(fromBase45(encoded)).toEqual(bytes);
+  });
+
+  it("roundtrips arbitrary byte arrays (property test)", () => {
     fc.assert(
-      fc.property(fc.uint8Array({ minLength: 0, maxLength: 400 }), (bytes) => {
-        const encoded = toBase64Url(bytes);
-        expect(encoded).toBe(bufferBase64Url(bytes));
-        expect(fromBase64Url(encoded)).toEqual(bytes);
-        expect(fromBase64Url(bufferBase64Url(bytes))).toEqual(bytes);
+      fc.property(fc.uint8Array({ minLength: 0, maxLength: 512 }), (bytes) => {
+        const encoded = toBase45(bytes);
+        expect(fromBase45(encoded)).toEqual(bytes);
       }),
       { numRuns: 200 },
     );
   });
-
-  it("rejects non-string and non-Uint8Array inputs at runtime", () => {
-    expect(() => fromBase64Url(42 as unknown as string)).toThrow(TypeError);
-    expect(() => toBase64Url(null as unknown as Uint8Array)).toThrow(TypeError);
-    expect(() => encodePacketToQrText("SD1.abc" as unknown as Uint8Array)).toThrow(TypeError);
-  });
-
-  it("throws for invalid characters, padding and impossible lengths", () => {
-    const invalid = ["A", "AAAAA", "abc=", "a b", "a!", "ab\n", "é", "AA=", "===="];
-    for (const value of invalid) {
-      expect(() => fromBase64Url(value), value).toThrow();
-    }
-  });
-
-  it("rejects non-canonical trailing bits", () => {
-    // "AA" is canonical (low 4 bits of the final character are zero); "AB" is not.
-    expect(fromBase64Url("AA")).toEqual(new Uint8Array([0]));
-    expect(() => fromBase64Url("AB")).toThrow(/non-canonical/);
-    // 3 characters: the final character must have its low 2 bits clear.
-    expect(fromBase64Url("AAA")).toEqual(new Uint8Array([0, 0]));
-    expect(() => fromBase64Url("AAB")).toThrow(/non-canonical/);
-  });
 });
 
-describe("QR text codec", () => {
-  it("encodes the documented prefix and roundtrips", () => {
-    const bytes = new TextEncoder().encode("Hello, SD!");
-    const text = encodePacketToQrText(bytes);
-    expect(text).toBe("SD1.SGVsbG8sIFNEIQ");
-    expect(decodeQrTextToPacket(text)).toEqual(bytes);
+describe("SD2 optical framing (encodeOpticalText / decodeOpticalText)", () => {
+  it("encodes and decodes single-frame static QR payloads with CRC32", () => {
+    const payload = new TextEncoder().encode("Hello SonicDrop static fast-path!");
+    const text = encodeOpticalText("single", payload);
+    expect(text.startsWith(OPTICAL_SINGLE_PREFIX)).toBe(true);
+    expect(text).toMatch(/^[0-9A-Z $%*+\-./:]+$/);
+
+    const decoded = decodeOpticalText(text);
+    expect(decoded).toEqual({ kind: "single", payload });
   });
 
-  it("roundtrips every byte value", () => {
-    const bytes = allByteValues();
-    expect(decodeQrTextToPacket(encodePacketToQrText(bytes))).toEqual(bytes);
+  it("detects 1-bit payload or CRC corruption on SD2S: single frames", () => {
+    const payload = patternBytes(64, 42);
+    const text = encodeOpticalText("single", payload);
+    const bodyBytes = fromBase45(text.slice(OPTICAL_SINGLE_PREFIX.length));
+
+    // Flip a payload bit
+    const badPayload = bodyBytes.slice();
+    badPayload[0] = badPayload[0]! ^ 0x01;
+    expect(decodeOpticalText(OPTICAL_SINGLE_PREFIX + toBase45(badPayload))).toBeNull();
+
+    // Flip a trailing CRC bit
+    const badCrc = bodyBytes.slice();
+    badCrc[badCrc.length - 1] = badCrc[badCrc.length - 1]! ^ 0x80;
+    expect(decodeOpticalText(OPTICAL_SINGLE_PREFIX + toBase45(badCrc))).toBeNull();
   });
 
-  it("encodes empty input as the bare prefix, which the strict decoder rejects", () => {
-    const text = encodePacketToQrText(new Uint8Array(0));
-    expect(text).toBe("SD1.");
-    expect(decodeQrTextToPacket(text)).toBeNull();
+  it("encodes and decodes fountain droplet frames (SD2F:)", () => {
+    const packet = patternBytes(640, 77);
+    const text = encodeOpticalText("fountain", packet);
+    expect(text.startsWith(OPTICAL_FOUNTAIN_PREFIX)).toBe(true);
+    expect(text).toMatch(/^[0-9A-Z $%*+\-./:]+$/);
+
+    const decoded = decodeOpticalText(text);
+    expect(decoded).toEqual({ kind: "fountain", payload: packet });
   });
 
-  it("roundtrips lengths 1 and 1337 and encodes as unpadded base64url", () => {
-    for (const length of [1, 1337]) {
-      const bytes = patternBytes(length, 99);
-      const text = encodePacketToQrText(bytes);
-      expect(text.startsWith("SD1.")).toBe(true);
-      expect(text.slice(4)).toBe(bufferBase64Url(bytes));
-      expect(text).not.toContain("=");
-      expect(text).toMatch(/^SD1\.[A-Za-z0-9_-]+$/);
-      expect(decodeQrTextToPacket(text)).toEqual(bytes);
-    }
+  it("throws on invalid runtime types or empty payloads", () => {
+    expect(() => encodeOpticalText("single", "nope" as unknown as Uint8Array)).toThrow(TypeError);
+    expect(() => encodeOpticalText("fountain", new Uint8Array(0))).toThrow(RangeError);
+    expect(() => encodeOpticalText("single", new Uint8Array(0))).toThrow(RangeError);
   });
 
-  it("fits the max-size packet in a QR version 40-L symbol", () => {
-    const bytes = patternBytes(1337, 123);
-    const text = encodePacketToQrText(bytes);
-    expect(text.length).toBe(1787); // 4 + ceil(1337/3)*4 - padding = 4 + 1783
-    expect(text.length).toBeLessThan(2953); // v40-L byte-mode capacity
-
-    const qr = QRCode.create(text, { errorCorrectionLevel: "L" });
-    expect(qr.version).toBeGreaterThan(0);
-    expect(qr.version).toBeLessThanOrEqual(40);
-    expect(decodeQrTextToPacket(text)).toEqual(bytes);
-  });
-
-  it("rejects wrong prefixes, bad characters, impossible lengths and empty payloads", () => {
+  it("returns null cleanly for foreign QRs, malformed frames, and truncated SD2S bodies", () => {
+    const fourBytes = toBase45(new Uint8Array([1, 2, 3, 4]));
     const invalid = [
       "",
-      "SD1.",
-      "SD2.SGVsbG8",
-      "sd1.SGVsbG8",
-      "SD1x.SGVsbG8",
-      " SD1.SGVsbG8",
-      "SD1.SGVsbG8=",
-      "SD1.SGVs bG8",
-      "SD1.SGVsbG8\n",
-      "SD1.!",
-      "SD1.é",
-      "SD1.a",
-      "SD1.AB",
-      "SD1.SD1.SGVsbG8",
-      "SD1.====",
+      "BB8",
+      "QED8WEX0",
+      "UJCLQE7W581",
+      "https://example.com/hello",
+      "SD1.SGVsbG8",
+      "sd2s:BB8",
+      "SD2X:BB8",
+      OPTICAL_SINGLE_PREFIX,
+      OPTICAL_FOUNTAIN_PREFIX,
+      OPTICAL_SINGLE_PREFIX + "ZZZ",
+      OPTICAL_FOUNTAIN_PREFIX + "ZZZ",
+      OPTICAL_FOUNTAIN_PREFIX + "lowercase",
+      OPTICAL_FOUNTAIN_PREFIX + "A",
+      // 4 bytes total -> <= SINGLE_CRC_BYTES (0 payload bytes), must be rejected
+      OPTICAL_SINGLE_PREFIX + fourBytes,
       null as unknown as string,
+      42 as unknown as string,
     ];
-    for (const value of invalid) {
-      expect(decodeQrTextToPacket(value), String(value)).toBeNull();
+    for (const sample of invalid) {
+      expect(decodeOpticalText(sample), String(sample)).toBeNull();
     }
   });
 
-  it("accepts a short but structurally valid payload (packet validation is downstream)", () => {
-    // "aQ" is canonical base64url for the single byte 0x69.
-    expect(decodeQrTextToPacket("SD1.aQ")).toEqual(new Uint8Array([0x69]));
-    expect(toHex(decodeQrTextToPacket("SD1.aQ")!)).toBe("69");
-    // "ab" decodes to the same leading byte but leaves non-zero trailing bits.
-    expect(decodeQrTextToPacket("SD1.ab")).toBeNull();
-  });
-
-  it("roundtrips arbitrary non-empty byte arrays through QR text", () => {
+  it("roundtrips arbitrary non-empty payloads in both single and fountain modes", () => {
     fc.assert(
-      fc.property(fc.uint8Array({ minLength: 1, maxLength: 400 }), (bytes) => {
-        const text = encodePacketToQrText(bytes);
-        expect(text.startsWith("SD1.")).toBe(true);
-        expect(decodeQrTextToPacket(text)).toEqual(bytes);
-      }),
+      fc.property(
+        fc.constantFrom<"single" | "fountain">("single", "fountain"),
+        fc.uint8Array({ minLength: 1, maxLength: 400 }),
+        (kind, payload) => {
+          const text = encodeOpticalText(kind, payload);
+          const decoded = decodeOpticalText(text);
+          expect(decoded).toEqual({ kind, payload });
+        },
+      ),
       { numRuns: 200 },
     );
   });

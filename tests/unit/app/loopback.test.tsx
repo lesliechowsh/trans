@@ -15,49 +15,56 @@ beforeEach(() => {
   useAppStore.setState(useAppStore.getInitialState(), true);
 });
 
-describe("self-tests", () => {
-  it("renders PASS for the sound and light loopback self-tests", async () => {
+describe("diagnostics self-tests in SettingsSheet", () => {
+  it("renders PASS and JSON details for acoustic and optical loopback self-tests", async () => {
     const user = userEvent.setup();
     render(<App />);
 
     await user.click(screen.getByTestId("settings-button"));
     expect(screen.getByRole("dialog")).toBeInTheDocument();
 
-    const soundButton = screen.getByTestId("btn-loopback");
-    expect(screen.getByTestId("loopback-result")).toHaveTextContent("尚未运行");
-    await user.click(soundButton);
+    expect(screen.getByTestId("acoustic-loopback-result")).toHaveTextContent("尚未运行");
+    await user.click(screen.getByTestId("btn-acoustic-loopback"));
 
     await waitFor(() =>
-      expect(screen.getByTestId("loopback-result")).toHaveTextContent("PASS"),
+      expect(screen.getByTestId("acoustic-loopback-result")).toHaveTextContent("PASS"),
     );
-    expect(engineMock.runLoopback).toHaveBeenCalledTimes(1);
-    expect(screen.getByTestId("loopback-result").getAttribute("data-details")).toContain(
-      '"pass":true',
-    );
+    expect(engineMock.runAcousticLoopback).toHaveBeenCalledTimes(1);
+    const acousticDetails = screen
+      .getByTestId("acoustic-loopback-result")
+      .getAttribute("data-details");
+    expect(acousticDetails).toContain('"pass":true');
+    expect(acousticDetails).toContain('"leakageDbc":-82.4');
 
-    await user.click(screen.getByTestId("btn-light-loopback-settings"));
+    await user.click(screen.getByTestId("btn-optical-loopback"));
     await waitFor(() =>
-      expect(screen.getByTestId("light-loopback-result-settings")).toHaveTextContent("PASS"),
+      expect(screen.getByTestId("optical-loopback-result")).toHaveTextContent("PASS"),
     );
-    expect(engineMock.runLightLoopback).toHaveBeenCalledTimes(1);
+    expect(engineMock.runOpticalLoopback).toHaveBeenCalledTimes(1);
+    expect(
+      screen.getByTestId("optical-loopback-result").getAttribute("data-details"),
+    ).toContain('"pass":true');
   });
 
-  it("shows FAIL when the loopback report fails", async () => {
-    engineMock.runLoopback.mockResolvedValue({
+  it("renders FAIL when acoustic loopback reports failure", async () => {
+    engineMock.runAcousticLoopback.mockResolvedValue({
       pass: false,
-      transport: "sound",
-      packetsSent: 3,
-      packetsDecoded: 1,
+      transport: "acoustic",
+      packetsSent: 1,
+      packetsDecoded: 0,
       bytes: 0,
-      durationMs: 5,
-      detail: "只收到 1/3 个数据包。",
+      durationMs: 12,
+      leakageDbc: -50,
+      detail: "未能在回环中解出超声波数据帧。",
     });
     const user = userEvent.setup();
     render(<App />);
 
     await user.click(screen.getByTestId("settings-button"));
-    await user.click(screen.getByTestId("btn-loopback"));
+    await user.click(screen.getByTestId("btn-acoustic-loopback"));
 
-    await waitFor(() => expect(screen.getByTestId("loopback-result")).toHaveTextContent("FAIL"));
+    await waitFor(() =>
+      expect(screen.getByTestId("acoustic-loopback-result")).toHaveTextContent("FAIL"),
+    );
   });
 });

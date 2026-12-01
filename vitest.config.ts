@@ -14,12 +14,13 @@ export default defineConfig({
       provider: "istanbul",
       reporter: ["text", "json-summary", "html"],
       include: ["src/core/**/*.ts"],
-      // `constants.ts` is almost entirely `export const` derived values plus
-      // invariant throws that are *unreachable by design* (they exist to crash
-      // on a bad edit). Counting those as uncovered branches and then lowering
-      // the branch bar for the whole repository would be worse than excluding
-      // the file: its own assertions are the real guard.
-      exclude: ["src/core/**/*.d.ts", "src/core/modem/constants.ts"],
+      // Exclude declaration files, pure-type contract files, and the minimal
+      // CJS/WASM dynamic loader shim; all core logic files stay strictly gated.
+      exclude: [
+        "src/core/**/*.d.ts",
+        "src/core/protocol/types.ts",
+        "src/core/acoustic/ggwave-loader.ts",
+      ],
       thresholds: {
         // perFile matters more than the global average: a brand-new, completely
         // untested module used to slip through because the aggregate stayed

@@ -1,55 +1,88 @@
-import { Copy, Download, History, Trash2 } from "lucide-react";
+import { useState } from "react";
+import { Check, Clock, Copy, Download, Trash2 } from "lucide-react";
 import { useAppStore } from "../store";
 import type { HistoryItem } from "../types";
-import { formatBytes, formatRelativeTime, kindLabel, safeFileName } from "../util";
-import { copyTextToClipboard } from "../useIncoming";
-import { useObjectUrl } from "../useObjectUrl";
+import {
+  extensionForMime,
+  formatBytes,
+  formatRelativeTime,
+  kindLabel,
+  safeFileName,
+} from "../util";
 import { EmptyState, KindIcon } from "./ui";
 
 function HistoryRow({ item }: { item: HistoryItem }) {
   const pushToast = useAppStore((state) => state.pushToast);
-  const url = useObjectUrl(item.blob);
+  const [copied, setCopied] = useState(false);
 
-  const copy = async () => {
+  const copyText = async () => {
     if (item.text === undefined) return;
-    const ok = await copyTextToClipboard(item.text);
-    pushToast(ok ? "已复制历史文本" : "复制失败，请打开消息后手动复制", ok ? "success" : "error");
+    try {
+      await navigator.clipboard?.writeText?.(item.text);
+      setCopied(true);
+      pushToast("已复制历史文本", "success");
+      window.setTimeout(() => setCopied(false), 1600);
+    } catch {
+      pushToast("无法写入剪贴板", "error");
+    }
+  };
+
+  const downloadBlob = () => {
+    if (!item.blob) return;
+    const url = URL.createObjectURL(item.blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = safeFileName(item.name || `sonicdrop.${extensionForMime(item.mime)}`);
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   return (
-    <li className="flex items-center gap-3 rounded-xl border border-white/6 bg-white/2 px-3 py-2.5">
-      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-white/5 text-muted">
-        <KindIcon kind={item.kind} className="h-4 w-4" />
+    <div className="flex items-center justify-between gap-3 rounded-xl border border-white/8 bg-[#050e1a]/55 px-3 py-2.5">
+      <div className="flex min-w-0 items-center gap-2.5">
+        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white/5 text-sonic">
+          <KindIcon kind={item.kind} className="h-4 w-4" />
+        </div>
+        <div className="min-w-0">
+          <p className="truncate text-xs font-medium text-ink">
+            {item.kind === "text" && item.text ? item.text.slice(0, 60) : item.name}
+          </p>
+          <p className="mt-0.5 text-[11px] tabular text-muted">
+            {item.transport === "optical" ? "光码" : "声波"} · {kindLabel(item.kind)} ·{" "}
+            {formatBytes(item.size)} · {formatRelativeTime(item.createdAt)}
+          </p>
+        </div>
       </div>
-      <div className="min-w-0 flex-1">
-        <p className="truncate text-[13px] font-medium text-ink/90">{item.name}</p>
-        <p className="mt-0.5 text-[11px] text-muted">
-          {kindLabel(item.kind)} · {formatBytes(item.size)} · {formatRelativeTime(item.createdAt)}
-        </p>
+
+      <div className="flex shrink-0 items-center gap-1.5">
+        {item.kind === "text" && item.text !== undefined ? (
+          <button
+            type="button"
+            onClick={() => void copyText()}
+            className="btn-ghost h-8 px-2.5 text-xs"
+          >
+            {copied ? (
+              <Check className="h-3.5 w-3.5 text-emerald-300" aria-hidden="true" />
+            ) : (
+              <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            {copied ? "已复制" : "复制"}
+          </button>
+        ) : null}
+        {item.blob ? (
+          <button
+            type="button"
+            onClick={downloadBlob}
+            className="btn-ghost h-8 px-2.5 text-xs"
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            保存
+          </button>
+        ) : null}
       </div>
-      {item.kind === "text" ? (
-        <button
-          type="button"
-          onClick={() => void copy()}
-          className="btn-ghost h-8 w-8 shrink-0 rounded-lg p-0"
-          aria-label={`复制 ${item.name}`}
-          title="复制"
-        >
-          <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-        </button>
-      ) : null}
-      {url ? (
-        <a
-          href={url}
-          download={safeFileName(item.name)}
-          className="btn-ghost h-8 w-8 shrink-0 rounded-lg p-0"
-          aria-label={`下载 ${item.name}`}
-          title="下载"
-        >
-          <Download className="h-3.5 w-3.5" aria-hidden="true" />
-        </a>
-      ) : null}
-    </li>
+    </div>
   );
 }
 
@@ -58,24 +91,29 @@ export function HistoryList() {
   const clearAllHistory = useAppStore((state) => state.clearAllHistory);
   const pushToast = useAppStore((state) => state.pushToast);
 
-  const clear = async () => {
+  const handleClear = async () => {
     await clearAllHistory();
-    pushToast("已清空传输历史", "info");
+    pushToast("已清空本地传输历史", "info");
   };
 
   return (
-    <section aria-labelledby="history-heading" className="glass rounded-3xl p-4 md:p-5">
-      <div className="mb-3 flex items-center justify-between gap-3">
-        <h2 id="history-heading" className="flex items-center gap-2 text-sm font-semibold text-ink">
-          <History className="h-4 w-4 text-beacon" aria-hidden="true" />
-          传输历史
-          <span className="text-[11px] font-normal text-muted">{history.length}/50</span>
-        </h2>
+    <section
+      data-testid="history-list"
+      aria-label="本地历史记录"
+      className="glass rounded-3xl p-4 md:p-5"
+    >
+      <div className="mb-3 flex items-center justify-between gap-2">
+        <div>
+          <h3 className="text-sm font-semibold text-ink">本地传输历史</h3>
+          <p className="mt-0.5 text-[11px] text-muted">
+            仅保存在本机 IndexedDB（最多 50 条 / 20 MB）
+          </p>
+        </div>
         {history.length > 0 ? (
           <button
             type="button"
-            onClick={() => void clear()}
-            className="btn-ghost px-2.5 py-1.5 text-xs"
+            onClick={() => void handleClear()}
+            className="btn-ghost px-2.5 py-1.5 text-xs text-rose-300 hover:bg-rose-400/10"
           >
             <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
             清空
@@ -83,21 +121,19 @@ export function HistoryList() {
         ) : null}
       </div>
 
-      <div data-testid="history-list">
-        {history.length === 0 ? (
-          <EmptyState
-            icon={<History className="h-5 w-5" aria-hidden="true" />}
-            title="暂无传输记录"
-            hint="接收成功的内容会保存在本机，最多 50 条 / 20 MB。"
-          />
-        ) : (
-          <ul className="scroll-slim flex max-h-80 flex-col gap-2 overflow-y-auto">
-            {history.map((item) => (
-              <HistoryRow key={item.id} item={item} />
-            ))}
-          </ul>
-        )}
-      </div>
+      {history.length === 0 ? (
+        <EmptyState
+          icon={<Clock className="h-5 w-5" aria-hidden="true" />}
+          title="暂无传输记录"
+          hint="最多 50 条 / 20 MB，数据不上传服务器。"
+        />
+      ) : (
+        <div className="flex flex-col gap-2">
+          {history.map((item) => (
+            <HistoryRow key={item.id} item={item} />
+          ))}
+        </div>
+      )}
     </section>
   );
 }

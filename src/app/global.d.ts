@@ -4,8 +4,8 @@ import type { LoopbackReport } from "./types";
 declare global {
   interface Window {
     __sonicdrop?: {
-      runLoopback(): Promise<LoopbackReport>;
-      runLightLoopback(): Promise<LoopbackReport>;
+      runAcousticLoopback(): Promise<LoopbackReport>;
+      runOpticalLoopback(): Promise<LoopbackReport>;
       getState(): unknown;
     };
   }

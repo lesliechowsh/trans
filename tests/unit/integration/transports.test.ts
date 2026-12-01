@@ -1,149 +1,380 @@
-import { describe, expect, it } from "vitest";
-import { OutgoingMessage, IncomingAssembler, type IncomingMessage } from "../../../src/core/protocol";
-import { encodeFrame, PacketReceiver } from "../../../src/core/modem";
-import { encodePacketToQrText, decodeQrTextToPacket } from "../../../src/core/optical";
-import { impair, inBandPower, makePrng, gaussian } from "../../../src/core/channel";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { beforeAll, describe, expect, it } from "vitest";
+import { prepareZXingModule, readBarcodes } from "zxing-wasm/reader";
+import {
+  SHORT_FRAME_BYTES,
+  STD_FRAME_BYTES,
+  UltrasonicReceiver,
+  UltrasonicTransmitter,
+  encodeFountainAcousticFrame,
+  encodeSingleAcousticFrame,
+  measureAudibleLeakageDb,
+} from "../../../src/core/acoustic";
+import { gaussian, makePrng } from "../../../src/core/channel";
+import {
+  CompactFountainAssembler,
+  FountainAssembler,
+  FountainMessage,
+  createCompactDroplets,
+  ensureRaptorQ,
+} from "../../../src/core/fountain";
+import {
+  OPTICAL_DENSITIES,
+  decodeOpticalText,
+  encodeOpticalText,
+  generateQrMatrix,
+  renderQrMatrixToRgba,
+} from "../../../src/core/optical";
+import {
+  WrongPassphraseError,
+  inspectEnvelope,
+  packPayload,
+  unpackPayload,
+} from "../../../src/core/pipeline";
+import { utf8Decode, utf8Encode } from "../../../src/core/protocol";
 
-function concatFrames(frames: Float32Array[]): Float32Array {
-  const total = frames.reduce((n, f) => n + f.length, 0);
+const SAMPLE_RATE = 48_000;
+
+function concatPcm(chunks: readonly Float32Array[], gapSamples = 4_800): Float32Array {
+  const total =
+    chunks.reduce((sum, c) => sum + c.length, 0) + Math.max(0, chunks.length - 1) * gapSamples;
   const out = new Float32Array(total);
-  let at = 0;
-  for (const f of frames) {
-    out.set(f, at);
-    at += f.length;
+  let offset = 0;
+  for (let i = 0; i < chunks.length; i++) {
+    out.set(chunks[i]!, offset);
+    offset += chunks[i]!.length + gapSamples;
   }
   return out;
 }
 
-/** Feed PCM in awkward chunk sizes to exercise the streaming receiver. */
-function decodeAll(pcm: Float32Array, chunkSizes = [1, 7, 511, 1024, 4096, 333]) {
-  const packets: Uint8Array[] = [];
-  const receiver = new PacketReceiver({ onPacket: (p) => packets.push(p) });
-  let at = 0;
-  let i = 0;
-  while (at < pcm.length) {
-    const size = Math.min(chunkSizes[i % chunkSizes.length]!, pcm.length - at);
-    receiver.push(pcm.subarray(at, at + size));
-    at += size;
-    i++;
-  }
-  return packets;
+function deterministicBytes(length: number, seed: number): Uint8Array {
+  const out = new Uint8Array(length);
+  const prng = makePrng(seed);
+  for (let i = 0; i < length; i++) out[i] = Math.floor(prng() * 256);
+  return out;
 }
 
-async function transmitOverSound(data: Uint8Array, kind: "file" | "image", snrDb: number) {
-  const msg = await OutgoingMessage.fromBytes(kind, data, {
-    name: "payload.bin",
-    mime: "application/octet-stream",
+beforeAll(async () => {
+  await ensureRaptorQ();
+  const wasmPath = resolve(
+    process.cwd(),
+    "node_modules/zxing-wasm/dist/reader/zxing_reader.wasm",
+  );
+  const raw = readFileSync(wasmPath);
+  await prepareZXingModule({
+    overrides: { wasmBinary: new Uint8Array(raw).buffer },
+    fireImmediately: true,
   });
-  const schedule = msg.schedule({ repeatManifestEvery: 24 });
-  const frames = schedule.map((packet) => encodeFrame(packet));
-  const clean = concatFrames(frames);
-  const pcm = impair(clean, {
-    snrDb,
-    resampleRatio: 1 + 100e-6,
-    gain: 0.85,
-    bandpass: [15_000, 20_000],
-    seed: 1234,
+});
+
+describe("End-to-end ultrasonic transport (pipeline + framing + ggwave + RaptorQ)", () => {
+  it("transfers a <= 25 B short clipboard burst in a 32 B frame with <= -70 dBc audible leakage", async () => {
+    const rawUrl = "https://sd.io/a1b2";
+    const rawBytes = utf8Encode(rawUrl);
+    expect(rawBytes.length).toBeLessThanOrEqual(25);
+
+    const frame = encodeSingleAcousticFrame(rawBytes);
+    expect(frame.length).toBe(SHORT_FRAME_BYTES);
+
+    const tx = await UltrasonicTransmitter.create({
+      profile: "ultra-silent",
+      sampleRate: SAMPLE_RATE,
+    });
+    const pcm = tx.encodeRawFrame(frame);
+    const leakage = measureAudibleLeakageDb(pcm, SAMPLE_RATE, 17_500);
+    expect(leakage.leakageDbc).toBeLessThanOrEqual(-70);
+
+    const rx = await UltrasonicReceiver.create({
+      sampleRate: SAMPLE_RATE,
+      profiles: ["ultra-silent"],
+      frameSizes: [SHORT_FRAME_BYTES],
+    });
+    try {
+      const frames = [...rx.feed(pcm), ...rx.flush()];
+      expect(frames.length).toBe(1);
+      expect(frames[0]!.kind).toBe("single");
+      expect(utf8Decode(frames[0]!.payload)).toBe(rawUrl);
+    } finally {
+      rx.dispose();
+    }
   });
-  const packets = decodeAll(pcm);
-  return { msg, packets, durationSec: pcm.length / 48000 };
-}
 
-describe("end-to-end transports (real modem + real protocol)", () => {
-  it("transfers a 6 KiB file over a noisy, drifting sound channel", async () => {
-    const data = new Uint8Array(6 * 1024);
-    const prng = makePrng(7);
-    for (let i = 0; i < data.length; i++) data[i] = Math.floor(prng() * 256);
+  it("transfers a packed v3 URL envelope (<= 110 B) in a 2×64 B ultrasonic frame pair", async () => {
+    const url = "https://sd.io/ok";
+    const packed = await packPayload(
+      { kind: "text", text: url, createdAt: 1 },
+      { compress: false },
+    );
+    expect(packed.bytes.length).toBeGreaterThan(25);
+    expect(packed.bytes.length).toBeLessThanOrEqual(110);
 
-    const { msg, packets, durationSec } = await transmitOverSound(data, "file", 15);
-    expect(packets.length).toBeGreaterThanOrEqual(msg.packets().length);
+    const frame = encodeSingleAcousticFrame(packed.bytes);
+    expect(frame.length).toBe(STD_FRAME_BYTES * 2);
 
-    const assembler = new IncomingAssembler();
-    let complete: IncomingMessage | null = null;
-    for (const p of packets) {
-      const ev = assembler.ingest(p);
-      if (ev?.kind === "complete") complete = ev.message;
+    const tx = await UltrasonicTransmitter.create({
+      profile: "fast-silent",
+      sampleRate: SAMPLE_RATE,
+    });
+    const pcm = tx.encodeRawFrame(frame);
+    const leakage = measureAudibleLeakageDb(pcm, SAMPLE_RATE, 17_500);
+    expect(leakage.leakageDbc).toBeLessThanOrEqual(-70);
+
+    const rx = await UltrasonicReceiver.create({
+      sampleRate: SAMPLE_RATE,
+      profiles: ["fast-silent"],
+      frameSizes: [STD_FRAME_BYTES],
+    });
+    try {
+      const frames = [...rx.feed(pcm), ...rx.flush()];
+      expect(frames.length).toBe(1);
+      expect(frames[0]!.kind).toBe("single");
+      const decoded = await unpackPayload(frames[0]!.payload);
+      expect(decoded.text).toBe(url);
+      expect(decoded.sha256).toBe(packed.sha256);
+    } finally {
+      rx.dispose();
+    }
+  });
+
+  it("transfers a multi-file ZIP bundle via 96 B compact RaptorQ droplets with packet drop", async () => {
+    const packed = await packPayload({
+      kind: "bundle",
+      files: [
+        { name: "hello.txt", data: utf8Encode("SonicDrop ultrasonic bundle! ".repeat(6)) },
+        { name: "meta.json", data: utf8Encode('{"version":2,"silent":true}') },
+      ],
+      createdAt: 100,
+    });
+
+    const batch = await createCompactDroplets(packed.bytes, {
+      mtu: 64,
+      msgId: 0x2026,
+      repairSymbols: 4,
+    });
+    expect(batch.droplets[0]!.length).toBe(74);
+
+    // Drop the first droplet to verify fountain repair over real ultrasonic modulation.
+    const transmittedDroplets = batch.droplets.slice(1);
+    const tx = await UltrasonicTransmitter.create({
+      profile: "fast-silent",
+      sampleRate: SAMPLE_RATE,
+    });
+    const waveforms = transmittedDroplets.map((droplet) =>
+      tx.encodeRawFrame(encodeFountainAcousticFrame(droplet)),
+    );
+    expect(measureAudibleLeakageDb(waveforms[0]!, SAMPLE_RATE, 17_500).leakageDbc).toBeLessThanOrEqual(
+      -70,
+    );
+
+    const streamPcm = concatPcm(waveforms, 4_800);
+    const rx = await UltrasonicReceiver.create({
+      sampleRate: SAMPLE_RATE,
+      profiles: ["fast-silent"],
+      frameSizes: [STD_FRAME_BYTES],
+    });
+    const assembler = new CompactFountainAssembler();
+    let reconstructed: Uint8Array | null = null;
+    try {
+      const decodedFrames = [...rx.feed(streamPcm), ...rx.flush()];
+      for (const frame of decodedFrames) {
+        if (frame.kind !== "fountain") continue;
+        const ev = assembler.ingest(frame.payload);
+        if (ev.kind === "complete") {
+          reconstructed = ev.data;
+          break;
+        }
+      }
+    } finally {
+      rx.dispose();
     }
 
-    expect(complete).not.toBeNull();
-    expect(complete!.manifest.kind).toBe("file");
-    expect(complete!.manifest.size).toBe(data.length);
-    expect(Array.from(complete!.data)).toEqual(Array.from(data));
-    expect(durationSec).toBeLessThan(60);
-  });
+    expect(reconstructed).toEqual(packed.bytes);
+    const unpacked = await unpackPayload(reconstructed!);
+    expect(unpacked.metadata.kind).toBe("bundle");
+    expect(unpacked.files).toHaveLength(2);
+    expect(unpacked.files!.map((f) => f.name)).toEqual(["hello.txt", "meta.json"]);
+    expect(unpacked.sha256).toBe(packed.sha256);
+  }, 60_000);
 
-  it("transfers a Chinese clipboard message over sound", async () => {
-    const text = "声传测试：剪贴板内容 🎧🔊 这是通过声音传输的一段中文。".repeat(3);
-    const msg = await OutgoingMessage.fromText(text, { name: "clipboard.txt" });
-    const pcm = concatFrames(msg.schedule().map((p) => encodeFrame(p)));
+  it("round-trips an AES-256-GCM encrypted payload over ultrasonic droplets and enforces passphrase", async () => {
+    const secret = "One-time recovery key: ALPHA-BRAVO-CHARLIE-9999";
+    const packed = await packPayload(
+      { kind: "text", text: secret, createdAt: 200 },
+      { passphrase: "ultra-secret-passphrase" },
+    );
 
-    const assembler = new IncomingAssembler();
-    let got: IncomingMessage | null = null;
-    for (const p of decodeAll(pcm)) {
-      const ev = assembler.ingest(p);
-      if (ev?.kind === "complete") got = ev.message;
+    const batch = await createCompactDroplets(packed.bytes, {
+      mtu: 64,
+      msgId: 0x3344,
+      repairSymbols: 3,
+    });
+    const tx = await UltrasonicTransmitter.create({
+      profile: "fast-silent",
+      sampleRate: SAMPLE_RATE,
+    });
+    const streamPcm = concatPcm(
+      batch.droplets.map((d) => tx.encodeRawFrame(encodeFountainAcousticFrame(d))),
+      4_800,
+    );
+
+    const rx = await UltrasonicReceiver.create({
+      sampleRate: SAMPLE_RATE,
+      profiles: ["fast-silent"],
+      frameSizes: [STD_FRAME_BYTES],
+    });
+    const assembler = new CompactFountainAssembler();
+    let reconstructed: Uint8Array | null = null;
+    try {
+      for (const frame of [...rx.feed(streamPcm), ...rx.flush()]) {
+        if (frame.kind !== "fountain") continue;
+        const ev = assembler.ingest(frame.payload);
+        if (ev.kind === "complete") {
+          reconstructed = ev.data;
+          break;
+        }
+      }
+    } finally {
+      rx.dispose();
     }
-    expect(got).not.toBeNull();
-    expect(new TextDecoder().decode(got!.data)).toBe(text);
-  });
 
-  it("transfers the same packets over the optical text carrier", async () => {
-    const text = "光码传输：clipboard / 文件 / 图片";
-    const msg = await OutgoingMessage.fromText(text);
-    const assembler = new IncomingAssembler();
-    let got: IncomingMessage | null = null;
+    expect(reconstructed).not.toBeNull();
+    const inspection = inspectEnvelope(reconstructed!);
+    expect(inspection.needsPassphrase).toBe(true);
+    await expect(
+      unpackPayload(reconstructed!, { passphrase: "wrong-passphrase" }),
+    ).rejects.toBeInstanceOf(WrongPassphraseError);
 
-    for (const packet of msg.schedule({ repeatManifestEvery: 1 })) {
-      const qrText = encodePacketToQrText(packet);
-      expect(qrText.startsWith("SD1.")).toBe(true);
-      expect(qrText.length).toBeLessThan(2953); // fits QR v40-L
-      const decoded = decodeQrTextToPacket(qrText);
-      expect(decoded).not.toBeNull();
-      const ev = assembler.ingest(decoded!);
-      if (ev?.kind === "complete") got = ev.message;
-    }
-    expect(got).not.toBeNull();
-    expect(new TextDecoder().decode(got!.data)).toBe(text);
-  });
+    const unlocked = await unpackPayload(reconstructed!, {
+      passphrase: "ultra-secret-passphrase",
+    });
+    expect(unlocked.text).toBe(secret);
+    expect(unlocked.sha256).toBe(packed.sha256);
+  }, 60_000);
 
-  it("never reports a message from pure noise (negative control)", async () => {
+  it("never decodes a frame from pure Gaussian noise (negative control)", async () => {
     const prng = makePrng(99);
-    const noise = new Float32Array(48000 * 3);
+    const noise = new Float32Array(SAMPLE_RATE * 2);
     for (let i = 0; i < noise.length; i++) noise[i] = gaussian(prng) * 0.05;
 
-    const packets = decodeAll(noise);
-    expect(packets.length).toBe(0);
-    expect(inBandPower(noise)).toBeGreaterThan(0);
+    const rx = await UltrasonicReceiver.create({ sampleRate: SAMPLE_RATE });
+    try {
+      const frames = [...rx.feed(noise), ...rx.flush()];
+      expect(frames).toHaveLength(0);
+    } finally {
+      rx.dispose();
+    }
+  });
+});
+
+describe("End-to-end optical transport (pipeline + SD2 Base45 + uqr + zxing-wasm + RaptorQ)", () => {
+  it("transfers short text via SD2S static QR through real uqr -> RGBA -> zxing-wasm pixel decode", async () => {
+    const text = "光码直传测试 · https://sonicdrop.local/clip · 验证码 849201";
+    const packed = await packPayload({ kind: "text", text, createdAt: 300 });
+    expect(packed.bytes.length).toBeLessThanOrEqual(OPTICAL_DENSITIES.robust.singleFrameMaxBytes);
+
+    const qrText = encodeOpticalText("single", packed.bytes);
+    expect(qrText.startsWith("SD2S:")).toBe(true);
+
+    const matrix = generateQrMatrix(qrText, {
+      ecc: OPTICAL_DENSITIES.robust.ecc,
+      border: OPTICAL_DENSITIES.robust.border,
+    });
+    const rgba = renderQrMatrixToRgba(matrix, 4);
+
+    const hits = await readBarcodes(
+      {
+        data: rgba.data,
+        width: rgba.width,
+        height: rgba.height,
+        colorSpace: "srgb",
+      } as ImageData,
+      {
+        formats: ["QRCode"],
+        maxNumberOfSymbols: 1,
+        tryHarder: false,
+        tryRotate: false,
+        tryInvert: false,
+      },
+    );
+    expect(hits).toHaveLength(1);
+
+    const frame = decodeOpticalText(hits[0]!.text);
+    expect(frame?.kind).toBe("single");
+
+    const unpacked = await unpackPayload(frame!.payload);
+    expect(unpacked.text).toBe(text);
+    expect(unpacked.sha256).toBe(packed.sha256);
   });
 
-  it("survives a low-SNR channel at a rate consistent with the PHY waterfall", async () => {
-    const data = new Uint8Array(1024);
-    const prng = makePrng(42);
-    for (let i = 0; i < data.length; i++) data[i] = Math.floor(prng() * 256);
+  it("transfers multi-KB files and ZIP bundles via SD2F fountain QR at robust (320 B) & balanced (640 B) with 25% loss + shuffle", async () => {
+    const bundlePayload = await packPayload({
+      kind: "bundle",
+      files: [
+        { name: "report.bin", data: deterministicBytes(4_096, 17) },
+        { name: "notes.md", data: utf8Encode("# SonicDrop 2.0\n".repeat(120)) },
+      ],
+      createdAt: 400,
+    });
 
-    let successes = 0;
-    const seeds = 20;
-    for (let seed = 1; seed <= seeds; seed++) {
-      const msg = await OutgoingMessage.fromBytes("file", data, {
-        name: "small.bin",
-        mime: "application/octet-stream",
-        msgId: seed,
-        createdAt: 0,
+    for (const densityId of ["robust", "balanced"] as const) {
+      const preset = OPTICAL_DENSITIES[densityId];
+      const msg = await FountainMessage.fromEnvelope(bundlePayload.bytes, {
+        mtu: preset.mtu,
+        msgId: 5000 + preset.mtu,
+        createdAt: 400,
       });
-      const pcm = impair(concatFrames(msg.packets().map((p) => encodeFrame(p))), {
-        snrDb: 8,
-        seed,
-      });
-      const assembler = new IncomingAssembler();
-      let done = false;
-      for (const p of decodeAll(pcm)) {
-        if (assembler.ingest(p)?.kind === "complete") done = true;
+
+      const [manifestPkt, ...symbolPkts] = msg.packets();
+      // Encode every packet to SD2F Base45 text, drop 25% of symbols, and deterministically shuffle.
+      const encodedSymbols = symbolPkts.map((pkt) => encodeOpticalText("fountain", pkt));
+      const kept = encodedSymbols.filter((_, idx) => idx % 4 !== 1);
+      const prng = makePrng(preset.mtu);
+      for (let i = kept.length - 1; i > 0; i--) {
+        const j = Math.floor(prng() * (i + 1));
+        const tmp = kept[i]!;
+        kept[i] = kept[j]!;
+        kept[j] = tmp;
       }
-      if (done) successes++;
+
+      // Also pixel-verify the manifest frame through real uqr -> RGBA -> zxing-wasm!
+      const manifestText = encodeOpticalText("fountain", manifestPkt!);
+      const matrix = generateQrMatrix(manifestText, { ecc: preset.ecc, border: preset.border });
+      const rgba = renderQrMatrixToRgba(matrix, 4);
+      const scanned = await readBarcodes(
+        {
+          data: rgba.data,
+          width: rgba.width,
+          height: rgba.height,
+          colorSpace: "srgb",
+        } as ImageData,
+        { formats: ["QRCode"], maxNumberOfSymbols: 1 },
+      );
+      expect(scanned).toHaveLength(1);
+      const scannedManifest = decodeOpticalText(scanned[0]!.text);
+      expect(scannedManifest?.kind).toBe("fountain");
+
+      const assembler = new FountainAssembler({ expectedMtu: preset.mtu });
+      let completedBytes: Uint8Array | null = null;
+      for (const frameText of kept) {
+        const parsed = decodeOpticalText(frameText);
+        expect(parsed?.kind).toBe("fountain");
+        const ev = assembler.ingest(parsed!.payload);
+        if (ev?.kind === "complete") {
+          completedBytes = ev.message.data;
+          break;
+        }
+      }
+      if (!completedBytes) {
+        const ev = assembler.ingest(scannedManifest!.payload);
+        if (ev?.kind === "complete") completedBytes = ev.message.data;
+      }
+
+      expect(completedBytes, `density=${densityId}`).toEqual(bundlePayload.bytes);
+      const unpacked = await unpackPayload(completedBytes!);
+      expect(unpacked.metadata.kind).toBe("bundle");
+      expect(unpacked.files).toHaveLength(2);
+      expect(unpacked.sha256).toBe(bundlePayload.sha256);
     }
-    // Two packets per message; modem tests measure 100% single-frame success at
-    // 8 dB, so a 70% message-success floor is deterministic yet honest (see
-    // docs/CONTRACTS.md). It guards against a sync/RS regression, not noise luck.
-    expect(successes).toBeGreaterThanOrEqual(14);
-  }, 120_000);
+  });
 });

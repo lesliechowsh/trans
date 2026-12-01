@@ -1,15 +1,24 @@
-import { describe, expect, it } from "vitest";
+import fc from "fast-check";
+import { beforeAll, describe, expect, it } from "vitest";
 import {
+  COMPACT_DROPLET_HEADER_BYTES,
+  FOUNTAIN_HEADER_SIZE,
   FOUNTAIN_MTU,
+  FOUNTAIN_MTU_PRESETS,
+  CompactFountainAssembler,
   FountainAssembler,
   FountainMessage,
+  MIN_FOUNTAIN_MTU,
+  alignFountainMtu,
   buildFountainPacket,
+  createCompactDroplets,
+  ensureRaptorQ,
   packetMeta,
+  parseCompactDroplet,
   parseFountainPacket,
 } from "../../../src/core/fountain";
-import { encodePacketToQrText, decodeQrTextToPacket } from "../../../src/core/optical";
-import { buildPacket, utf8Encode } from "../../../src/core/protocol";
-import { encodeFrame } from "../../../src/core/modem";
+import { packPayload, unpackPayload } from "../../../src/core/pipeline";
+import { utf8Encode } from "../../../src/core/protocol";
 
 function dataOf(length: number): Uint8Array {
   const out = new Uint8Array(length);
@@ -17,8 +26,11 @@ function dataOf(length: number): Uint8Array {
   return out;
 }
 
-function ingestAll(message: FountainMessage, skip: (index: number) => boolean = () => false) {
-  const assembler = new FountainAssembler();
+function ingestAll(
+  message: FountainMessage,
+  skip: (index: number) => boolean = () => false,
+  assembler: FountainAssembler = new FountainAssembler(),
+) {
   const packets = message.packets();
   let complete = null as ReturnType<FountainAssembler["ingest"]> | null;
   for (let i = 0; i < packets.length; i++) {
@@ -32,20 +44,41 @@ function ingestAll(message: FountainMessage, skip: (index: number) => boolean = 
   return { complete, assembler, packets };
 }
 
-describe("RFC 6330 fountain link layer", () => {
+beforeAll(async () => {
+  await ensureRaptorQ();
+});
+
+describe("RFC 6330 fountain link layer (parameterized MTU)", () => {
+  it("aligns and validates per-transport MTUs cleanly", () => {
+    expect(alignFountainMtu(64)).toBe(64);
+    expect(alignFountainMtu(320)).toBe(320);
+    expect(alignFountainMtu(640)).toBe(640);
+    expect(alignFountainMtu(1100)).toBe(1096);
+    expect(alignFountainMtu(1312)).toBe(1312);
+    expect(FOUNTAIN_MTU_PRESETS.ultrasonic).toBe(64);
+    expect(FOUNTAIN_MTU_PRESETS.opticalRobust).toBe(320);
+    expect(FOUNTAIN_MTU_PRESETS.opticalBalanced).toBe(640);
+    expect(FOUNTAIN_MTU_PRESETS.opticalTurbo).toBe(1096);
+
+    expect(() => alignFountainMtu(63)).toThrow(RangeError);
+    expect(() => alignFountainMtu(FOUNTAIN_MTU + 1)).toThrow(RangeError);
+    expect(() => alignFountainMtu(64.5)).toThrow(RangeError);
+  });
+
   it("round-trips a fountain packet and rejects corruption", () => {
-    const payload = dataOf(64);
+    const payload = dataOf(68);
     const packet = buildFountainPacket({
       msgId: 42,
       type: "symbol",
       transferLength: 5000,
-      mtu: FOUNTAIN_MTU,
+      mtu: 64,
       payload,
     });
     const parsed = parseFountainPacket(packet);
     expect(parsed?.type).toBe("symbol");
     expect(parsed?.msgId).toBe(42);
     expect(parsed?.transferLength).toBe(5000);
+    expect(parsed?.mtu).toBe(64);
     expect(Array.from(parsed!.payload)).toEqual(Array.from(payload));
 
     const corrupt = packet.slice();
@@ -53,91 +86,146 @@ describe("RFC 6330 fountain link layer", () => {
     expect(parseFountainPacket(corrupt)).toBeNull();
   });
 
-  it("sends short text inline in the manifest", async () => {
-    const message = await FountainMessage.fromText("剪贴板 SonicDrop 🎧", {
+  it("round-trips across parameterized MTUs 64, 320, 640, 1100, and 1312 with packet loss", async () => {
+    const cases: Array<{ mtu: number; expectedMtu: number; size: number }> = [
+      { mtu: 64, expectedMtu: 64, size: 700 },
+      { mtu: 320, expectedMtu: 320, size: 2400 },
+      { mtu: 640, expectedMtu: 640, size: 4800 },
+      { mtu: 1100, expectedMtu: 1096, size: 7000 },
+      { mtu: 1312, expectedMtu: 1312, size: 5000 },
+    ];
+
+    for (const tc of cases) {
+      const data = dataOf(tc.size);
+      const message = await FountainMessage.fromBytes("file", data, {
+        name: `mtu-${tc.mtu}.bin`,
+        mime: "application/octet-stream",
+        msgId: 1000 + tc.mtu,
+        createdAt: 1,
+        mtu: tc.mtu,
+      });
+
+      expect(message.mtu).toBe(tc.expectedMtu);
+      expect(message.manifest.fountain?.mtu).toBe(tc.expectedMtu);
+      expect(message.manifest.fountain?.sourceSymbols).toBe(Math.ceil(tc.size / tc.expectedMtu));
+
+      // Verify every symbol packet carries exact (mtu + 4) payload bytes.
+      const packets = message.packets();
+      for (let i = 1; i < packets.length; i++) {
+        expect(packets[i]!.length).toBe(FOUNTAIN_HEADER_SIZE + tc.expectedMtu + 4);
+      }
+
+      // Drop first 3 symbol packets and recover from repair symbols.
+      const { complete } = ingestAll(message, (index) => index >= 1 && index <= 3);
+      expect(complete?.kind, `mtu=${tc.mtu}`).toBe("complete");
+      if (complete?.kind === "complete") {
+        expect(complete.message.data).toEqual(data);
+        expect(complete.message.manifest.sha256).toBe(message.manifest.sha256);
+      }
+    }
+  });
+
+  it("round-trips a packed v3 envelope via FountainMessage.fromEnvelope", async () => {
+    const packed = await packPayload(
+      {
+        kind: "bundle",
+        files: [
+          { name: "hello.txt", data: utf8Encode("Hello over RaptorQ! ".repeat(40)) },
+          { name: "data.json", data: utf8Encode('{"ok":true,"n":42}') },
+        ],
+      },
+      { passphrase: "qr-secret" },
+    );
+
+    const msg = await FountainMessage.fromEnvelope(packed.bytes, {
+      mtu: 320,
+      msgId: 7777,
+      createdAt: 42,
+      repairSymbols: 12,
+    });
+    expect(msg.mtu).toBe(320);
+
+    // Deliver symbols in reverse order before manifest.
+    const [manifest, ...symbols] = msg.packets();
+    const assembler = new FountainAssembler({ expectedMtu: 320 });
+    for (const sym of symbols.reverse()) assembler.ingest(sym);
+    const ev = assembler.ingest(manifest!);
+    expect(ev?.kind).toBe("complete");
+    if (ev?.kind === "complete") {
+      const unpacked = await unpackPayload(ev.message.data, { passphrase: "qr-secret" });
+      expect(unpacked.metadata.kind).toBe("bundle");
+      expect(unpacked.files).toHaveLength(2);
+      expect(unpacked.sha256).toBe(packed.sha256);
+    }
+  });
+
+  it("sends short text inline by default and supports forced fountain mode (inline: false)", async () => {
+    const inlineMsg = await FountainMessage.fromText("剪贴板 SonicDrop 🎧", {
       msgId: 7,
       createdAt: 1,
     });
-    expect(message.manifest.v).toBe(2);
-    expect(message.manifest.text).toBe("剪贴板 SonicDrop 🎧");
-    expect(message.packets()).toHaveLength(1);
+    expect(inlineMsg.manifest.v).toBe(2);
+    expect(inlineMsg.manifest.text).toBe("剪贴板 SonicDrop 🎧");
+    expect(inlineMsg.mtu).toBe(0);
+    expect(inlineMsg.packets()).toHaveLength(1);
 
-    const { complete } = ingestAll(message);
+    const { complete } = ingestAll(inlineMsg);
     expect(complete?.kind).toBe("complete");
     if (complete?.kind === "complete") {
       expect(new TextDecoder().decode(complete.message.data)).toBe("剪贴板 SonicDrop 🎧");
     }
-  });
 
-  it("recovers a 5 KiB file after three symbol packets are lost", async () => {
-    const data = dataOf(5000);
-    const message = await FountainMessage.fromBytes("file", data, {
-      name: "payload.bin",
-      mime: "application/octet-stream",
-      msgId: 1234,
+    // Force fountain symbols at mtu=64 even for short text.
+    const fountainText = await FountainMessage.fromText("short text", {
+      msgId: 70,
       createdAt: 1,
+      mtu: 64,
+      inline: false,
     });
-    expect(message.manifest.fountain?.symbols).toBeGreaterThan(4);
-
-    const { complete } = ingestAll(message, (index) => index >= 1 && index <= 3);
-    expect(complete?.kind).toBe("complete");
-    if (complete?.kind === "complete") {
-      expect(complete.message.data).toEqual(data);
-      expect(complete.message.manifest.sha256).toBe(message.manifest.sha256);
+    expect(fountainText.manifest.text).toBeUndefined();
+    expect(fountainText.mtu).toBe(64);
+    expect(fountainText.packets().length).toBeGreaterThan(2);
+    const res = ingestAll(fountainText);
+    expect(res.complete?.kind).toBe("complete");
+    if (res.complete?.kind === "complete") {
+      expect(new TextDecoder().decode(res.complete.message.data)).toBe("short text");
     }
   });
 
-  it("decodes symbols that arrive before the manifest", async () => {
+  it("decodes symbols that arrive before the manifest and completes empty files", async () => {
     const data = dataOf(4000);
     const message = await FountainMessage.fromBytes("image", data, {
       name: "photo.jpg",
       mime: "image/jpeg",
       msgId: 99,
       createdAt: 1,
+      mtu: 640,
     });
     const [manifest, ...symbols] = message.packets();
     const assembler = new FountainAssembler();
-    // Feed every symbol first; the decoder is created from the symbol header
-    // (transferLength + mtu), independent of the manifest.
     for (const symbol of symbols) assembler.ingest(symbol);
     const event = assembler.ingest(manifest!);
     expect(event?.kind).toBe("complete");
     if (event?.kind === "complete") expect(event.message.data).toEqual(data);
-  });
 
-  it("completes an empty file from its manifest alone", async () => {
-    const message = await FountainMessage.fromBytes("file", new Uint8Array(0), {
+    const emptyMsg = await FountainMessage.fromBytes("file", new Uint8Array(0), {
       name: "empty.bin",
       mime: "application/octet-stream",
       msgId: 5,
       createdAt: 1,
     });
-    const { complete } = ingestAll(message);
-    expect(complete?.kind).toBe("complete");
-    if (complete?.kind === "complete") expect(complete.message.data).toHaveLength(0);
-  });
-
-  it("fits every symbol in a QR code and survives the QR text carrier", async () => {
-    const data = dataOf(3000);
-    const message = await FountainMessage.fromBytes("file", data, {
-      name: "qr.bin",
-      mime: "application/octet-stream",
-      msgId: 321,
-      createdAt: 1,
-    });
-    for (const packet of message.packets()) {
-      const text = encodePacketToQrText(packet);
-      expect(text.length).toBeLessThan(2953);
-      expect(decodeQrTextToPacket(text)).toEqual(packet);
-    }
+    const emptyRes = ingestAll(emptyMsg);
+    expect(emptyRes.complete?.kind).toBe("complete");
+    if (emptyRes.complete?.kind === "complete") expect(emptyRes.complete.message.data).toHaveLength(0);
   });
 
   it("repeats the manifest at least every four symbols", async () => {
-    const message = await FountainMessage.fromBytes("file", dataOf(20_000), {
+    const message = await FountainMessage.fromBytes("file", dataOf(10_000), {
       name: "big.bin",
       mime: "application/octet-stream",
       msgId: 808,
       createdAt: 1,
+      mtu: 640,
     });
     const schedule = message.schedule();
     const manifest = message.packets()[0]!;
@@ -153,8 +241,8 @@ describe("RFC 6330 fountain link layer", () => {
   });
 });
 
-describe("fountain packet and manifest validation", () => {
-  it("rejects malformed headers, lengths, CRCs and padding", () => {
+describe("fountain packet, manifest, and assembler option validation", () => {
+  it("rejects malformed headers, lengths, CRCs, non-zero padding, and non-8-byte-aligned MTUs", () => {
     const payload = dataOf(32);
     const packet = buildFountainPacket({
       msgId: 1,
@@ -172,7 +260,6 @@ describe("fountain packet and manifest validation", () => {
     expect(parseFountainPacket(mut((b) => (b[2] = 1)))).toBeNull();
     expect(parseFountainPacket(mut((b) => (b[3] = 9)))).toBeNull();
     expect(parseFountainPacket(mut((b) => (b[4] = b[5] = b[6] = b[7] = 0)))).toBeNull();
-    // Declared length longer than the frame, and nonzero padding beyond payload.
     expect(parseFountainPacket(mut((b) => (b[14] = 0xff)))).toBeNull();
     const padded = new Uint8Array(packet.length + 1);
     padded.set(packet);
@@ -180,15 +267,49 @@ describe("fountain packet and manifest validation", () => {
     expect(parseFountainPacket(padded)).toBeNull();
     expect(parseFountainPacket(new Uint8Array(10))).toBeNull();
     expect(parseFountainPacket(mut((b) => (b[16] ^= 0xff)))).toBeNull();
+
+    // Non-8-byte-aligned MTU (e.g. 70) is rejected by FountainAssembler.
+    const unaligned = buildFountainPacket({
+      msgId: 55,
+      type: "symbol",
+      transferLength: 500,
+      mtu: 70,
+      payload: new Uint8Array(74),
+    });
+    expect(new FountainAssembler().ingest(unaligned)?.kind).toBe("error");
+  });
+
+  it("enforces FountainAssembler maxMtu, expectedMtu, and maxMessageBytes options", async () => {
+    expect(() => new FountainAssembler({ maxMtu: 320, expectedMtu: 640 })).toThrow(RangeError);
+    expect(() => new FountainAssembler({ maxMessageBytes: 0 })).toThrow(RangeError);
+
+    const msg640 = await FountainMessage.fromBytes("file", dataOf(1500), {
+      name: "x.bin",
+      mime: "application/octet-stream",
+      msgId: 61,
+      mtu: 640,
+    });
+
+    // Reject when mtu > maxMtu.
+    const smallAssembler = new FountainAssembler({ maxMtu: 320 });
+    expect(smallAssembler.ingest(msg640.packets()[0]!)?.kind).toBe("error");
+    expect(smallAssembler.ingest(msg640.packets()[1]!)?.kind).toBe("error");
+
+    // Reject when mtu !== expectedMtu.
+    const exactAssembler = new FountainAssembler({ expectedMtu: 64 });
+    expect(exactAssembler.ingest(msg640.packets()[1]!)?.kind).toBe("error");
   });
 
   it("validates every manifest invariant", async () => {
     const msg = await FountainMessage.fromText("manifest test", { msgId: 2, createdAt: 1 });
     const good = msg.manifest;
-    const feed = (patch: Record<string, unknown>, headerPatch: { transferLength?: number; mtu?: number } = {}) => {
+    const feed = (
+      patch: Record<string, unknown>,
+      headerPatch: { transferLength?: number; mtu?: number } = {},
+    ) => {
       const manifest = { ...good, ...patch } as Record<string, unknown>;
       const bytes = buildFountainPacket({
-        msgId: headerPatch.mtu === undefined ? good.msgId : good.msgId,
+        msgId: good.msgId,
         type: "manifest",
         transferLength: headerPatch.transferLength ?? good.fountain!.transferLength,
         mtu: headerPatch.mtu ?? good.fountain!.mtu,
@@ -204,7 +325,7 @@ describe("fountain packet and manifest validation", () => {
     expect(feed({ fountain: undefined })?.kind).toBe("error");
     expect(feed({ chunks: 7 })?.kind).toBe("error");
     expect(feed({}, { transferLength: 4 })?.kind).toBe("error");
-    // Corrupted JSON with a valid CRC.
+
     const bad = buildFountainPacket({
       msgId: 2,
       type: "manifest",
@@ -215,7 +336,7 @@ describe("fountain packet and manifest validation", () => {
     expect(new FountainAssembler().ingest(bad)?.kind).toBe("error");
   });
 
-  it("reports bad-packet for inconsistent symbol parameters", async () => {
+  it("reports bad-packet for inconsistent symbol parameters and recovers after hash mismatch", async () => {
     const msg = await FountainMessage.fromBytes("file", dataOf(3000), {
       name: "x.bin",
       mime: "application/octet-stream",
@@ -233,26 +354,18 @@ describe("fountain packet and manifest validation", () => {
       payload: symbol!.slice(20),
     });
     expect(assembler.ingest(wrongLength)?.kind).toBe("error");
-    const zeroMtu = buildFountainPacket({
-      msgId: 4,
-      type: "symbol",
-      transferLength: 3000,
-      mtu: 0,
-      payload: symbol!.slice(20),
-    });
-    expect(assembler.ingest(zeroMtu)?.kind).toBe("error");
     expect(assembler.ingest(new Uint8Array([1, 2, 3]))?.kind).toBe("error");
-  });
 
-  it("rejects a hash mismatch, then recovers on the next cycle", async () => {
-    const msg = await FountainMessage.fromBytes("file", dataOf(4000), {
-      name: "x.bin",
+    // Hash mismatch recovery.
+    const msg2 = await FountainMessage.fromBytes("file", dataOf(2000), {
+      name: "y.bin",
       mime: "application/octet-stream",
       msgId: 4,
       createdAt: 1,
+      mtu: 320,
     });
-    const [, ...symbols] = msg.packets();
-    const lie = { ...msg.manifest, sha256: "0".repeat(64) };
+    const [, ...symbols] = msg2.packets();
+    const lie = { ...msg2.manifest, sha256: "0".repeat(64) };
     const badManifest = buildFountainPacket({
       msgId: 4,
       type: "manifest",
@@ -260,78 +373,83 @@ describe("fountain packet and manifest validation", () => {
       mtu: lie.fountain!.mtu,
       payload: utf8Encode(JSON.stringify(lie)),
     });
-    const assembler = new FountainAssembler();
-    for (const symbol of symbols) assembler.ingest(symbol);
-    const event = assembler.ingest(badManifest);
-    expect(event?.kind).toBe("error");
-    expect(event?.kind === "error" && event.reason).toBe("hash-mismatch");
-    // The decoder was reset; a fresh cycle with the true manifest completes.
+    const a2 = new FountainAssembler();
+    for (const s of symbols) a2.ingest(s);
+    const errEv = a2.ingest(badManifest);
+    expect(errEv?.kind).toBe("error");
+    expect(errEv?.kind === "error" && errEv.reason).toBe("hash-mismatch");
+
     let complete = null;
-    for (const packet of msg.packets()) {
-      const next = assembler.ingest(packet);
+    for (const p of msg2.packets()) {
+      const next = a2.ingest(p);
       if (next?.kind === "complete") complete = next;
     }
     expect(complete?.kind).toBe("complete");
   });
 
-  it("emits duplicate for a message that already completed", async () => {
+  it("emits duplicate for completed messages, reports K progress, handles inline fallback and guards", async () => {
     const msg = await FountainMessage.fromText("hi", { msgId: 5, createdAt: 1 });
     const assembler = new FountainAssembler();
     expect(assembler.ingest(msg.packets()[0]!)?.kind).toBe("complete");
     expect(assembler.ingest(msg.packets()[0]!)?.kind).toBe("duplicate");
-  });
 
-  it("reports progress against K source symbols, not all sent symbols", async () => {
-    const msg = await FountainMessage.fromBytes("file", dataOf(5000), {
+    const fileMsg = await FountainMessage.fromBytes("file", dataOf(5000), {
       name: "x.bin",
       mime: "application/octet-stream",
       msgId: 6,
       createdAt: 1,
+      mtu: 640,
     });
-    const K = msg.manifest.fountain!.sourceSymbols;
-    expect(K).toBe(Math.ceil(5000 / FOUNTAIN_MTU));
-    expect(msg.manifest.fountain!.symbols).toBeGreaterThan(K);
-    const assembler = new FountainAssembler();
-    const [manifest, first] = msg.packets();
-    assembler.ingest(manifest!);
-    const progress = assembler.ingest(first!);
+    const K = fileMsg.manifest.fountain!.sourceSymbols;
+    expect(K).toBe(Math.ceil(5000 / 640));
+    const a2 = new FountainAssembler();
+    const [manifest, first] = fileMsg.packets();
+    a2.ingest(manifest!);
+    const progress = a2.ingest(first!);
     expect(progress?.kind).toBe("progress");
     if (progress?.kind === "progress") {
       expect(progress.total).toBe(K);
       expect(progress.received).toBe(1);
     }
-  });
 
-  it("falls back to fountain symbols when inline JSON would not fit", async () => {
-    const text = "\u0000".repeat(300);
-    const msg = await FountainMessage.fromText(text, { msgId: 7, createdAt: 1 });
-    expect(msg.manifest.text).toBeUndefined();
-    expect(msg.manifest.fountain!.symbols).toBeGreaterThan(0);
-    const { complete } = ingestAll(msg);
-    expect(complete?.kind).toBe("complete");
-    if (complete?.kind === "complete") {
-      expect(new TextDecoder().decode(complete.message.data)).toBe(text);
-    }
-  });
+    // Inline JSON escaping overflow falls back to fountain symbols.
+    const escapedText = "\u0000".repeat(300);
+    const fallbackMsg = await FountainMessage.fromText(escapedText, { msgId: 7, createdAt: 1 });
+    expect(fallbackMsg.manifest.text).toBeUndefined();
+    expect(fallbackMsg.manifest.fountain!.symbols).toBeGreaterThan(0);
+    const res = ingestAll(fallbackMsg);
+    expect(res.complete?.kind).toBe("complete");
 
-  it("guards constructor options and schedule bounds", async () => {
+    // Constructor & schedule bounds.
     await expect(
-      FountainMessage.fromBytes("file", new Uint8Array(1), {
+      FountainMessage.fromBytes("file", new Uint8Array(1), { name: "x", mime: "x", msgId: 0 }),
+    ).rejects.toThrow(RangeError);
+    await expect(FountainMessage.fromText("x", { createdAt: -1 })).rejects.toThrow(RangeError);
+    await expect(
+      FountainMessage.fromBytes("file", new Uint8Array(10), {
         name: "x",
         mime: "x",
-        msgId: 0,
+        repairSymbols: -1,
       }),
     ).rejects.toThrow(RangeError);
-    await expect(
-      FountainMessage.fromText("x", { createdAt: -1 }),
-    ).rejects.toThrow(RangeError);
-    const msg = await FountainMessage.fromText("x", { msgId: 8, createdAt: 1 });
     expect(() => msg.schedule({ repeatManifestEvery: 0 })).toThrow(RangeError);
+
+    // reset drops partial state.
+    expect(a2.active).toBe(1);
+    a2.reset();
+    expect(a2.active).toBe(0);
   });
 
   it("packetMeta distinguishes v1, v2 and garbage", async () => {
-    const v1 = buildPacket({ msgId: 9, seq: 3, total: 7, flags: 0, payload: dataOf(4) });
+    const v1 = new Uint8Array(24);
+    v1[0] = 0x53;
+    v1[1] = 0x44;
+    v1[2] = 1;
+    v1[7] = 9;
+    v1[9] = 3;
+    v1[11] = 7;
     expect(packetMeta(v1)).toMatchObject({ version: 1, msgId: 9, seq: 3, total: 7 });
+
     const v2msg = await FountainMessage.fromText("x", { msgId: 10, createdAt: 1 });
     expect(packetMeta(v2msg.packets()[0]!)).toMatchObject({ version: 2, msgId: 10 });
     expect(packetMeta(new Uint8Array(5))).toBeNull();
@@ -340,26 +458,141 @@ describe("fountain packet and manifest validation", () => {
     unsupported[2] = 9;
     expect(packetMeta(unsupported)).toBeNull();
   });
+});
 
-  it("reset drops partial state", async () => {
-    const msg = await FountainMessage.fromBytes("file", dataOf(2000), {
-      name: "x.bin",
-      mime: "application/octet-stream",
-      msgId: 11,
-      createdAt: 1,
+describe("compact ultrasonic Tier-2 droplets (mtu=64, 74 B exact)", () => {
+  it("round-trips a packed v3 envelope with exact 74-byte droplets and loss recovery", async () => {
+    const packed = await packPayload({
+      kind: "text",
+      text: "Ultrasonic Tier-2 RaptorQ droplet test! ".repeat(15),
     });
-    const assembler = new FountainAssembler();
-    assembler.ingest(msg.packets()[0]!);
-    assembler.ingest(msg.packets()[1]!);
-    expect(assembler.active).toBe(1);
+
+    const batch = await createCompactDroplets(packed.bytes, { mtu: 64, msgId: 0x1234 });
+    expect(batch.mtu).toBe(64);
+    expect(batch.transferLength).toBe(packed.bytes.length);
+    expect(batch.droplets.length).toBeGreaterThan(batch.sourceSymbols);
+
+    // Every droplet at mtu=64 is 6 B header + 68 B RaptorQ symbol = 74 B exact.
+    for (const droplet of batch.droplets) {
+      expect(droplet.length).toBe(COMPACT_DROPLET_HEADER_BYTES + MIN_FOUNTAIN_MTU + 4);
+      expect(droplet.length).toBe(74);
+    }
+
+    // Drop the first 2 droplets and deliver the rest out of order.
+    const assembler = new CompactFountainAssembler();
+    const remaining = batch.droplets.slice(2).reverse();
+    let completeData: Uint8Array | null = null;
+    for (const d of remaining) {
+      const ev = assembler.ingest(d);
+      if (ev.kind === "complete") {
+        completeData = ev.data;
+        break;
+      }
+    }
+    expect(completeData).toEqual(packed.bytes);
+    const decoded = await unpackPayload(completeData!);
+    expect(decoded.sha256).toBe(packed.sha256);
+
+    // Duplicate droplet after completion emits duplicate.
+    expect(assembler.ingest(batch.droplets[0]!).kind).toBe("duplicate");
+  });
+
+  it("validates compact droplet creation, parsing, mismatch, eviction, and reset", async () => {
+    await expect(createCompactDroplets(new Uint8Array(0))).rejects.toThrow(RangeError);
+    await expect(createCompactDroplets(new Uint8Array(70_000))).rejects.toThrow(RangeError);
+    await expect(createCompactDroplets(new Uint8Array(10), { msgId: 0 })).rejects.toThrow(
+      RangeError,
+    );
+
+    expect(parseCompactDroplet(new Uint8Array(10))).toBeNull();
+
+    const batch = await createCompactDroplets(dataOf(200), { mtu: 64, msgId: 7 });
+    const sample = batch.droplets[0]!;
+    const badMsgId = sample.slice();
+    badMsgId[0] = 0;
+    badMsgId[1] = 0;
+    expect(parseCompactDroplet(badMsgId)).toBeNull();
+
+    const badLen = sample.slice();
+    badLen[2] = 0;
+    badLen[3] = 0;
+    expect(parseCompactDroplet(badLen)).toBeNull();
+
+    const badVer = sample.slice();
+    badVer[4] = 0x20;
+    expect(parseCompactDroplet(badVer)).toBeNull();
+
+    const badMtu = sample.slice();
+    badMtu[5] = 2; // 16 < 64
+    expect(parseCompactDroplet(badMtu)).toBeNull();
+
+    const wrongSize = new Uint8Array(sample.length + 2);
+    wrongSize.set(sample);
+    expect(parseCompactDroplet(wrongSize)).toBeNull();
+
+    const assembler = new CompactFountainAssembler();
+    expect(assembler.ingest(new Uint8Array(5)).kind).toBe("error");
+
+    // Header mismatch on existing msgId is rejected.
+    expect(assembler.ingest(sample).kind).toBe("progress");
+    const mismatch = sample.slice();
+    mismatch[3] = 0xff; // different transferLength
+    expect(assembler.ingest(mismatch).kind).toBe("error");
+
+    // Eviction caps active messages at 8.
+    for (let id = 100; id < 115; id++) {
+      const b = await createCompactDroplets(dataOf(300), { mtu: 64, msgId: id });
+      assembler.ingest(b.droplets[0]!);
+    }
+    expect(assembler.active).toBeLessThanOrEqual(8);
     assembler.reset();
     expect(assembler.active).toBe(0);
   });
+});
 
-  it("a completed message is still transferable in the compat band", async () => {
-    const msg = await FountainMessage.fromText("频段兼容", { msgId: 12, createdAt: 1 });
-    const packet = msg.packets()[0]!;
-    const frame = encodeFrame(packet, "compat");
-    expect(frame.length).toBe(206_352);
+describe("property tests (fast-check)", () => {
+  it("buildFountainPacket and parseFountainPacket are strict inverses", () => {
+    fc.assert(
+      fc.property(
+        fc.integer({ min: 1, max: 0xffffffff }),
+        fc.constantFrom<"manifest" | "symbol">("manifest", "symbol"),
+        fc.integer({ min: 0, max: 100_000 }),
+        fc.constantFrom(64, 320, 640, 1096, 1312),
+        fc.uint8Array({ maxLength: 256 }),
+        (msgId, type, transferLength, mtu, payload) => {
+          const raw = buildFountainPacket({ msgId, type, transferLength, mtu, payload });
+          const parsed = parseFountainPacket(raw);
+          expect(parsed).not.toBeNull();
+          expect(parsed!.msgId).toBe(msgId);
+          expect(parsed!.type).toBe(type);
+          expect(parsed!.transferLength).toBe(transferLength);
+          expect(parsed!.mtu).toBe(mtu);
+          expect(parsed!.payload).toEqual(payload);
+        },
+      ),
+      { numRuns: 60 },
+    );
+  });
+
+  it("parameterized-MTU fountain round-trips arbitrary payloads across 64/320/640/1100", async () => {
+    await fc.assert(
+      fc.asyncProperty(
+        fc.constantFrom(64, 320, 640, 1100),
+        fc.uint8Array({ minLength: 1, maxLength: 1200 }),
+        async (mtu, payload) => {
+          const msg = await FountainMessage.fromBytes("file", payload, {
+            name: "prop.bin",
+            mime: "application/octet-stream",
+            mtu,
+          });
+          const { complete } = ingestAll(msg);
+          expect(complete?.kind).toBe("complete");
+          if (complete?.kind === "complete") {
+            expect(complete.message.data).toEqual(payload);
+          }
+        },
+      ),
+      { numRuns: 20 },
+    );
   });
 });

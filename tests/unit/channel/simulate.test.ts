@@ -106,4 +106,24 @@ describe("impair", () => {
     const y = impair(x, { gain: 3, clip: 0.5 });
     expect(Math.max(...y)).toBeLessThanOrEqual(0.5 + 1e-6);
   });
+
+  it("applies causal Butterworth lowpass rolloff above cutoff", () => {
+    const low = sine(1_000, 0.5, 48_000);
+    const high = sine(19_000, 0.5, 48_000);
+    const lowOut = impair(low, { lowpass: { hz: 8_000, order: 4 } });
+    const highOut = impair(high, { lowpass: { hz: 8_000, order: 4 } });
+    const rms = (arr: Float32Array) =>
+      Math.sqrt(arr.reduce((s, v) => s + v * v, 0) / Math.max(1, arr.length));
+    expect(rms(lowOut)).toBeGreaterThan(rms(low) * 0.9);
+    expect(rms(highOut)).toBeLessThan(rms(high) * 0.1);
+  });
+
+  it("adds deterministic multipath echoes at the specified delay and gain", () => {
+    const impulse = new Float32Array(2_000);
+    impulse[100] = 0.5;
+    const out = impair(impulse, { echoes: [{ delayMs: 10, gain: 0.4 }] });
+    // 10 ms at 48 kHz = 480 samples -> echo lands at index 100 + 480 = 580.
+    expect(out[100]).toBeCloseTo(0.5, 5);
+    expect(out[580]).toBeCloseTo(0.2, 5);
+  });
 });

@@ -1,39 +1,90 @@
-import { Settings, ShieldCheck, Waves } from "lucide-react";
+import { Mic, MicOff, Radio, Settings2 } from "lucide-react";
+import clsx from "clsx";
+import { useAppStore } from "../store";
+import {
+  startAcousticReceiveService,
+  stopAcousticReceiveService,
+} from "../receive-service";
 
 export function Header({ onOpenSettings }: { onOpenSettings: () => void }) {
-  return (
-    <header className="relative z-20 mx-auto flex w-full max-w-5xl items-center justify-between gap-4 px-4 pt-5 md:pt-8">
-      <div className="flex min-w-0 items-center gap-3">
-        <div className="sonic-gradient flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl text-[#04141a] shadow-[0_14px_34px_-14px_rgba(62,233,214,0.8)]">
-          <Waves className="h-6 w-6" strokeWidth={2.4} aria-hidden="true" />
-        </div>
-        <div className="min-w-0">
-          <h1
-            data-testid="app-title"
-            className="truncate text-xl font-semibold tracking-tight text-ink md:text-2xl"
-          >
-            声传 <span className="sonic-gradient bg-clip-text text-transparent">SonicDrop</span>
-          </h1>
-          <p className="mt-0.5 truncate text-xs text-muted md:text-[13px]">
-            用声音与光，在手机与电脑之间传文件
-          </p>
-        </div>
-      </div>
+  const listening = useAppStore((state) => state.listening);
+  const receiveStarting = useAppStore((state) => state.receiveStarting);
+  const receiveError = useAppStore((state) => state.receiveError);
 
-      <div className="flex shrink-0 items-center gap-2">
-        <span className="chip hidden lg:inline-flex">
-          <ShieldCheck className="h-3.5 w-3.5 text-sonic" aria-hidden="true" />
-          端到端 · 无网络
-        </span>
-        <button
-          type="button"
-          data-testid="settings-button"
-          onClick={onOpenSettings}
-          aria-label="设置与关于"
-          className="btn-secondary h-10 w-10 rounded-xl p-0"
-        >
-          <Settings className="h-5 w-5" aria-hidden="true" />
-        </button>
+  const toggleMic = () => {
+    if (listening || receiveStarting) {
+      void stopAcousticReceiveService();
+    } else {
+      void startAcousticReceiveService();
+    }
+  };
+
+  return (
+    <header className="sticky top-0 z-30 border-b border-white/6 bg-[#07111f]/75 backdrop-blur-xl">
+      <div className="mx-auto flex w-full max-w-5xl items-center justify-between gap-3 px-4 py-3">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-beacon/30 via-sonic/25 to-sonic-soft/20 ring-1 ring-sonic/35">
+            <Radio className="h-4.5 w-4.5 text-sonic" aria-hidden="true" />
+          </div>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <h1
+                data-testid="app-title"
+                className="truncate text-base font-semibold tracking-tight text-ink"
+              >
+                声传 SonicDrop
+              </h1>
+              <span className="hidden rounded-full border border-sonic/25 bg-sonic/10 px-2 py-0.5 text-[10px] font-medium text-sonic-soft sm:inline-flex">
+                无声声波 · 极速光码
+              </span>
+            </div>
+            <p className="hidden text-[11px] text-muted sm:block">
+              零网络 · 19 kHz 人耳无感超声波 + Base45 喷泉光码
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            data-testid="header-mic-status"
+            onClick={toggleMic}
+            title={listening ? "点击暂停无声后台监听" : "点击开启无声后台监听"}
+            className={clsx(
+              "inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition",
+              listening
+                ? "border-sonic/45 bg-sonic/12 text-sonic-soft hover:bg-sonic/20"
+                : receiveError
+                  ? "border-rose-400/35 bg-rose-400/10 text-rose-200 hover:bg-rose-400/18"
+                  : "border-white/12 bg-white/5 text-muted hover:border-white/25 hover:text-ink",
+            )}
+          >
+            {listening ? (
+              <>
+                <span className="pulse-dot h-2 w-2 rounded-full bg-sonic" aria-hidden="true" />
+                <Mic className="h-3.5 w-3.5" aria-hidden="true" />
+                <span className="hidden xs:inline sm:inline">无声监听中</span>
+              </>
+            ) : (
+              <>
+                <MicOff className="h-3.5 w-3.5" aria-hidden="true" />
+                <span className="hidden xs:inline sm:inline">
+                  {receiveStarting ? "启动中…" : "未监听"}
+                </span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            data-testid="settings-button"
+            onClick={onOpenSettings}
+            aria-label="设置与自检"
+            className="btn-secondary h-9 w-9 rounded-xl p-0"
+          >
+            <Settings2 className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
       </div>
     </header>
   );

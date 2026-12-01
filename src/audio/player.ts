@@ -1,5 +1,5 @@
 import { clamp } from "../app/util";
-import { buildCheckTone } from "./tone";
+import { applyBurstEnvelope, GGWAVE_INTERNAL_SAMPLE_RATE } from "../core/acoustic";
 
 export interface SoundPlayerProgress {
   /** Frame index within the current cycle (0-based). */
@@ -10,34 +10,42 @@ export interface SoundPlayerProgress {
 }
 
 export interface SoundPlayerOptions {
+  /** Infinite loop (for fountain droplets). Ignored when `repeats` is set. */
   loop?: boolean;
+  /** Finite repeat count (e.g. 2 bursts for short clipboard transfers). Default 1 unless `loop` is true. */
+  repeats?: number;
+  /** Silence gap in seconds between finite repeats or loop frames. Default 0.3 s. */
+  gapSec?: number;
+  /** Sample rate of the PCM frames in `source`. Defaults to 48000 Hz. */
+  sampleRate?: number;
   onProgress?: (progress: SoundPlayerProgress) => void;
   onEnded?: () => void;
   onError?: (error: Error) => void;
 }
 
 /**
- * A list of PCM frames, or a lazy provider. The lazy form keeps memory flat
- * for multi-megabyte messages: frames are modulated only a couple of seconds
- * before they are needed instead of all at once.
+ * A list of PCM frames, or a lazy provider.
  */
 export type SoundFrameSource =
   | Float32Array[]
   | {
       total: number;
       durationSec: number;
+      sampleRate?: number;
       frame: (index: number) => Float32Array;
     };
 
 const LOOKAHEAD_SEC = 2;
 const SCHEDULER_INTERVAL_MS = 150;
 const PROGRESS_INTERVAL_MS = 120;
-// Leave generous headroom. The waveform is peak-normalised to 0.95, so a 0.9
-// master gain drives speakers near full scale; that both makes the high band
-// painfully audible to sensitive ears and produces intermodulation distortion
-// (audible difference tones) in small speakers. 0.5 is still loud at close
-// range and is the level used by the audible-output preflight.
-const MASTER_GAIN = 0.5;
+/**
+ * Master output gain. Conditioned ultrasonic waveforms already have a strict
+ * linear ceiling (<= 0.35), so unity master gain preserves exact calibrated levels
+ * without extra scaling or speaker saturation.
+ */
+const MASTER_GAIN = 1.0;
+/** Smooth 15 ms linear ramp-down when stopping playback so no speaker click occurs. */
+const STOP_FADE_SEC = 0.015;
 
 type AudioContextCtor = new (options?: AudioContextOptions) => AudioContext;
 
@@ -64,8 +72,6 @@ function ensureSharedContext(): AudioContext | null {
   try {
     sharedContext = new Ctor({ sampleRate: 48_000, latencyHint: "interactive" });
   } catch {
-    // Some older Safari versions reject an explicit sampleRate. Frames are
-    // still resampled by WebAudio with their duration preserved.
     try {
       sharedContext = new Ctor({ latencyHint: "interactive" });
     } catch {
@@ -75,6 +81,12 @@ function ensureSharedContext(): AudioContext | null {
   return sharedContext;
 }
 
+/** Current shared playback sample rate (defaults to 48000 Hz before initialization). */
+export function getPlaybackSampleRate(): number {
+  const ctx = ensureSharedContext();
+  return ctx ? Math.round(ctx.sampleRate) : GGWAVE_INTERNAL_SAMPLE_RATE;
+}
+
 /** Call synchronously from a click/paste handler before any `await`. */
 export function primeAudio(): void {
   const ctx = ensureSharedContext();
@@ -82,7 +94,7 @@ export function primeAudio(): void {
   setIosPlaybackSession();
   try {
     void ctx.resume().catch(() => undefined);
-    // iOS requires an actual buffer start, not just resume(), to unlock.
+    // iOS requires an actual silent buffer start, not just resume(), to unlock.
     const source = ctx.createBufferSource();
     source.buffer = ctx.createBuffer(1, 1, ctx.sampleRate);
     source.connect(ctx.destination);
@@ -104,97 +116,90 @@ function setIosPlaybackSession(): void {
   }
 }
 
-export type AudibleCheckResult = "completed" | "blocked" | "unsupported" | "error";
-
-export interface AudibleCheckOutcome {
-  result: AudibleCheckResult;
-  reason?: string;
-}
-
-function wait(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    globalThis.setTimeout(resolve, ms);
-  });
+/**
+ * Generate a pure Hann-enveloped sine probe pulse at `frequencyHz` for the
+ * interactive "Silent Floor Check" calibration slider (e.g. 17.5–20.0 kHz).
+ * Never emits low-frequency beeps; click-free 30 ms fade-in/out.
+ */
+export function buildCalibrationPulse(
+  frequencyHz: number,
+  sampleRate: number,
+  durationSec = 0.6,
+  amplitude = 0.14,
+): Float32Array {
+  const safeSr = Math.max(44_100, Math.round(sampleRate));
+  const clampedFreq = clamp(frequencyHz, 16_000, safeSr * 0.45);
+  const clampedAmp = clamp(amplitude, 0.02, 0.25);
+  const length = Math.max(1, Math.round(clamp(durationSec, 0.1, 2.0) * safeSr));
+  const raw = new Float32Array(length);
+  const step = (2 * Math.PI * clampedFreq) / safeSr;
+  for (let i = 0; i < length; i++) {
+    raw[i] = clampedAmp * Math.sin(step * i);
+  }
+  return applyBurstEnvelope(raw, safeSr, 30);
 }
 
 /**
- * Play the audible preflight tone through the same shared AudioContext used by
- * the data player. "completed" means the tone finished rendering — it does NOT
- * mean the user heard it, and it says nothing about the 16–19 kHz data band.
- * The caller must ask the user for confirmation.
+ * Play a gentle click-free high-frequency calibration pulse so the user can
+ * confirm their personal inaudible threshold (no audible 1 kHz beeps ever!).
  */
-export async function playAudibleCheck(): Promise<AudibleCheckOutcome> {
+export async function playCalibrationPulse(
+  frequencyHz: number,
+  durationSec = 0.6,
+): Promise<{ ok: boolean; reason?: string }> {
   const ctx = ensureSharedContext();
   if (!ctx) {
-    return { result: "unsupported", reason: "当前浏览器不支持 WebAudio。" };
+    return { ok: false, reason: "当前浏览器不支持 WebAudio。" };
   }
 
   setIosPlaybackSession();
   try {
     await ctx.resume();
-    // Safari can resolve resume() before the graph actually runs.
-    await wait(250);
     if (ctx.state !== "running") {
-      return {
-        result: "blocked",
-        reason: `音频上下文状态为 ${ctx.state}，浏览器可能拦截了播放。`,
-      };
+      return { ok: false, reason: `音频上下文未启动（${ctx.state}）。` };
     }
 
-    const tone = buildCheckTone(ctx.sampleRate);
-    const buffer = ctx.createBuffer(1, tone.length, ctx.sampleRate);
-    buffer.getChannelData(0).set(tone);
-
-    const gain = ctx.createGain();
-    gain.gain.value = 0.7;
-    gain.connect(ctx.destination);
+    const pulse = buildCalibrationPulse(frequencyHz, ctx.sampleRate, durationSec);
+    const buffer = ctx.createBuffer(1, pulse.length, ctx.sampleRate);
+    buffer.getChannelData(0).set(pulse);
 
     const source = ctx.createBufferSource();
     source.buffer = buffer;
-    source.connect(gain);
+    source.connect(ctx.destination);
 
-    return await new Promise<AudibleCheckOutcome>((resolve) => {
+    return await new Promise<{ ok: boolean; reason?: string }>((resolve) => {
       let settled = false;
-      const finish = (outcome: AudibleCheckOutcome) => {
+      const finish = (res: { ok: boolean; reason?: string }) => {
         if (settled) return;
         settled = true;
         globalThis.clearTimeout(timer);
         try {
           source.disconnect();
         } catch {
-          /* already gone */
+          /* ignore */
         }
-        try {
-          gain.disconnect();
-        } catch {
-          /* already gone */
-        }
-        resolve(outcome);
+        resolve(res);
       };
-      const timer = globalThis.setTimeout(() => {
-        finish({ result: "error", reason: "提示音播放超时。" });
-      }, 3000);
-      source.onended = () => finish({ result: "completed" });
+      const timer = globalThis.setTimeout(
+        () => finish({ ok: false, reason: "校准脉冲播放超时。" }),
+        Math.round(durationSec * 1000) + 1500,
+      );
+      source.onended = () => finish({ ok: true });
       try {
         source.start();
       } catch (error) {
-        finish({
-          result: "error",
-          reason: error instanceof Error ? error.message : String(error),
-        });
+        finish({ ok: false, reason: error instanceof Error ? error.message : String(error) });
       }
     });
   } catch (error) {
-    return {
-      result: "error",
-      reason: error instanceof Error ? error.message : String(error),
-    };
+    return { ok: false, reason: error instanceof Error ? error.message : String(error) };
   }
 }
 
 /**
- * Plays a sequence of 48 kHz mono PCM frames through WebAudio without clicks,
- * using a shared context primed synchronously by a user gesture.
+ * Plays conditioned ultrasonic mono PCM frames through WebAudio with zero
+ * clicks, supporting both finite multi-repeat bursts and continuous fountain
+ * loops, with a smooth 15 ms gain ramp-down on abort/stop.
  */
 export class SoundPlayer {
   private ctx: AudioContext | null = null;
@@ -203,7 +208,11 @@ export class SoundPlayer {
   private source: SoundFrameSource | null = null;
   private options: SoundPlayerOptions = {};
   private total = 0;
-  private nextIndex = 0;
+  private maxCycles = 1;
+  private gapSec = 0.3;
+  private frameSampleRate = GGWAVE_INTERNAL_SAMPLE_RATE;
+  private scheduledIndex = 0;
+  private scheduledCycle = 0;
   private nextStartTime = 0;
   private startAt = 0;
   private frameDuration = 0;
@@ -230,10 +239,16 @@ export class SoundPlayer {
     this.source = source;
     this.options = options;
     this.total = Array.isArray(source) ? source.length : source.total;
-    this.loop = options.loop ?? false;
+    this.loop = options.repeats !== undefined ? false : (options.loop ?? false);
+    this.maxCycles = this.loop ? Infinity : Math.max(1, Math.round(options.repeats ?? 1));
+    this.gapSec = Math.max(0, options.gapSec ?? 0.3);
+    this.frameSampleRate =
+      options.sampleRate ??
+      (!Array.isArray(source) && source.sampleRate ? source.sampleRate : GGWAVE_INTERNAL_SAMPLE_RATE);
     this.completed = false;
     this.pausedFlag = false;
-    this.nextIndex = 0;
+    this.scheduledIndex = 0;
+    this.scheduledCycle = 0;
     this.frameDuration = Array.isArray(source) ? 0 : source.durationSec;
     this.lastProgressIndex = -1;
     this.lastProgressCycle = -1;
@@ -249,18 +264,17 @@ export class SoundPlayer {
       return;
     }
 
+    setIosPlaybackSession();
     this.ctx = ctx;
     const master = ctx.createGain();
-    master.gain.value = MASTER_GAIN;
+    master.gain.setValueAtTime(MASTER_GAIN, ctx.currentTime);
     master.connect(ctx.destination);
     this.master = master;
 
-    this.startAt = ctx.currentTime + 0.12;
+    this.startAt = ctx.currentTime + 0.08;
     this.nextStartTime = this.startAt;
     this.running = true;
 
-    // A phone call, screen lock or route change can suspend the context after
-    // playback began. Never keep reporting progress while producing silence.
     ctx.onstatechange = () => {
       if (!this.running || this.pausedFlag) return;
       const state = ctx.state as string;
@@ -273,7 +287,6 @@ export class SoundPlayer {
       this.options.onError?.(new Error(message));
     };
 
-    // Resume is allowed inside the originating user gesture.
     void ctx.resume().catch(() => {
       /* Safari may resolve this later; scheduling still works. */
     });
@@ -315,27 +328,21 @@ export class SoundPlayer {
 
     const horizon = ctx.currentTime + LOOKAHEAD_SEC;
     try {
-      // Cap the burst so a very short lookahead window can't spawn thousands
-      // of nodes in a single tick.
       let guard = 0;
       while (this.nextStartTime < horizon && guard < 12) {
         guard += 1;
-        if (this.nextIndex >= this.total) {
-          if (this.loop) {
-            this.nextIndex = 0;
-          } else {
-            break;
-          }
+        if (this.scheduledCycle >= this.maxCycles) {
+          break;
         }
 
         const frame = Array.isArray(source)
-          ? source[this.nextIndex]
-          : source.frame(this.nextIndex);
+          ? source[this.scheduledIndex]
+          : source.frame(this.scheduledIndex);
         if (!frame || frame.length === 0) {
           throw new Error("收到空的音频帧，已停止播放。");
         }
 
-        const buffer = ctx.createBuffer(1, frame.length, 48_000);
+        const buffer = ctx.createBuffer(1, frame.length, this.frameSampleRate);
         buffer.getChannelData(0).set(frame);
         if (!this.frameDuration) this.frameDuration = buffer.duration;
 
@@ -348,8 +355,12 @@ export class SoundPlayer {
         node.start(this.nextStartTime);
         this.sources.add(node);
 
-        this.nextStartTime += buffer.duration;
-        this.nextIndex += 1;
+        this.nextStartTime += buffer.duration + this.gapSec;
+        this.scheduledIndex += 1;
+        if (this.scheduledIndex >= this.total) {
+          this.scheduledIndex = 0;
+          this.scheduledCycle += 1;
+        }
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -366,9 +377,10 @@ export class SoundPlayer {
       this.frameDuration || (this.source && !Array.isArray(this.source) ? this.source.durationSec : 0);
     if (!frameDuration) return;
 
-    const cycleDuration = frameDuration * this.total;
+    const stepSec = frameDuration + this.gapSec;
+    const cycleDuration = stepSec * this.total;
     const cycle = Math.max(0, Math.floor(elapsed / cycleDuration));
-    const index = clamp(Math.floor((elapsed % cycleDuration) / frameDuration), 0, this.total - 1);
+    const index = clamp(Math.floor((elapsed % cycleDuration) / stepSec), 0, this.total - 1);
 
     if (index !== this.lastProgressIndex || cycle !== this.lastProgressCycle) {
       this.lastProgressIndex = index;
@@ -380,7 +392,10 @@ export class SoundPlayer {
   private checkEnded(): void {
     const ctx = this.ctx;
     if (!ctx || !this.running || this.loop || this.completed) return;
-    if (this.nextIndex >= this.total && ctx.currentTime >= this.nextStartTime - 0.02) {
+    if (
+      this.scheduledCycle >= this.maxCycles &&
+      ctx.currentTime >= this.nextStartTime - this.gapSec - 0.02
+    ) {
       this.completed = true;
       this.shutdown(false);
       this.options.onEnded?.();
@@ -408,25 +423,25 @@ export class SoundPlayer {
 
     if (!ctx) return;
     ctx.onstatechange = null;
+
+    const now = ctx.currentTime;
     if (fade && master) {
       try {
-        master.gain.cancelScheduledValues(ctx.currentTime);
-        master.gain.setTargetAtTime(0, ctx.currentTime, 0.012);
+        master.gain.cancelScheduledValues(now);
+        master.gain.setValueAtTime(master.gain.value, now);
+        master.gain.linearRampToValueAtTime(0, now + STOP_FADE_SEC);
       } catch {
         /* ignore */
       }
     }
     for (const node of sources) {
       try {
-        node.stop(fade ? ctx.currentTime + 0.06 : undefined);
+        node.stop(fade ? now + STOP_FADE_SEC + 0.005 : undefined);
       } catch {
         /* already stopped */
       }
     }
     if (master) {
-      // The AudioContext is shared and primed by a user gesture; keep it
-      // alive, otherwise the next send would have to create a new one after
-      // async preparation and could be blocked by autoplay policies.
       const release = () => {
         try {
           master.disconnect();
@@ -434,7 +449,7 @@ export class SoundPlayer {
           /* ignore */
         }
       };
-      if (fade) window.setTimeout(release, 160);
+      if (fade) window.setTimeout(release, 60);
       else release();
     }
   }

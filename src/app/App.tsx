@@ -1,47 +1,49 @@
 import { useEffect } from "react";
-import { AutoReceiveBar } from "./components/AutoReceiveBar";
 import { Header } from "./components/Header";
 import { InstallBanner } from "./components/InstallBanner";
-import { LightPanel } from "./components/LightPanel";
 import { NearbyNotice } from "./components/NearbyNotice";
-import { ReceivePanel } from "./components/ReceivePanel";
-import { SendPanel } from "./components/SendPanel";
+import { ReceiveView } from "./components/ReceiveView";
+import { SendView } from "./components/SendView";
 import { SettingsSheet } from "./components/SettingsSheet";
 import { TabBar } from "./components/TabBar";
 import { Toasts } from "./components/Toasts";
+import * as engine from "./engine";
 import { initInstallPrompt } from "./install";
-import { runLightLoopback, runSoundLoopback } from "./loopback-actions";
-import { maybeAutoStartSound } from "./receive-service";
+import { maybeAutoStartAcousticReceive } from "./receive-service";
 import { useAppStore } from "./store";
-
-function ActiveMode() {
-  const mode = useAppStore((state) => state.mode);
-  if (mode === "receive") return <ReceivePanel />;
-  if (mode === "light") return <LightPanel />;
-  return <SendPanel />;
-}
+import { consumeShareTargetQuery } from "./util";
 
 export default function App() {
-  const mode = useAppStore((state) => state.mode);
-  const settingsOpen = useAppStore((state) => state.settingsOpen);
+  const tab = useAppStore((state) => state.tab);
   const setSettingsOpen = useAppStore((state) => state.setSettingsOpen);
   const setInstallPromptReady = useAppStore((state) => state.setInstallPromptReady);
 
   useEffect(() => {
+    void engine.initCoreRuntime().catch(() => undefined);
     void useAppStore.getState().loadHistory();
+
+    // Handle Android PWA Web Share Target prefill (`?title=&text=&url=`)
+    const shared = consumeShareTargetQuery();
+    if (shared) {
+      const store = useAppStore.getState();
+      store.setDraftText(shared);
+      store.setTab("send");
+      store.pushToast("已载入分享内容，点击即可发送", "info");
+    }
   }, []);
 
-  // Always-on receive: start immediately when mic permission is already granted,
-  // and re-check when the tab becomes visible again (mobile browsers can suspend
-  // capture in the background). First-time permission still needs one tap.
+  // Always-on ultrasonic listen when mic permission was already granted.
   useEffect(() => {
-    void maybeAutoStartSound();
+    void maybeAutoStartAcousticReceive();
     const onVisible = () => {
-      if (document.visibilityState === "visible") void maybeAutoStartSound();
+      if (document.visibilityState === "visible") {
+        void maybeAutoStartAcousticReceive();
+      }
     };
     const onGesture = () => {
-      // A user gesture is the safest moment to retry after a transient failure.
-      if (!useAppStore.getState().listening) void maybeAutoStartSound();
+      if (!useAppStore.getState().listening) {
+        void maybeAutoStartAcousticReceive();
+      }
     };
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("pointerdown", onGesture, { once: true });
@@ -55,26 +57,35 @@ export default function App() {
     return initInstallPrompt((available) => setInstallPromptReady(available));
   }, [setInstallPromptReady]);
 
-  // Debug/E2E surface. Gated behind an explicit build flag rather than
-  // `import.meta.env.DEV`: the browser E2E suite drives a production build, so
-  // a DEV-only gate would delete the hook it needs, while shipping it
-  // unconditionally hands any same-page script a way to run CPU-heavy loopbacks
-  // and read the whole store.
+  // E2E verification hook — strictly gated behind `VITE_E2E === "1"` so shipping
+  // production builds statically tree-shake `__sonicdrop` out of dist/assets/*.js.
   useEffect(() => {
-    if (!import.meta.env.VITE_E2E) return;
+    if (import.meta.env.VITE_E2E !== "1") return;
     window.__sonicdrop = {
-      runLoopback: runSoundLoopback,
-      runLightLoopback,
+      runAcousticLoopback: async () => {
+        const store = useAppStore.getState();
+        store.setLoopbackRunning("acoustic", true);
+        const report = await engine.runAcousticLoopback();
+        useAppStore.getState().setLoopback("acoustic", report);
+        return report;
+      },
+      runOpticalLoopback: async () => {
+        const store = useAppStore.getState();
+        store.setLoopbackRunning("optical", true);
+        const report = await engine.runOpticalLoopback();
+        useAppStore.getState().setLoopback("optical", report);
+        return report;
+      },
       getState: () => {
         const state = useAppStore.getState();
         return {
-          mode: state.mode,
-          lightMode: state.lightMode,
+          tab: state.tab,
+          sendChannel: state.sendChannel,
+          receiveMode: state.receiveMode,
           listening: state.listening,
           settings: state.settings,
+          incomingCount: state.incoming.length,
           historyCount: state.history.length,
-          history: state.history,
-          incoming: state.incoming,
           loopback: state.loopback,
         };
       },
@@ -88,11 +99,11 @@ export default function App() {
     <div className="relative min-h-dvh overflow-x-hidden">
       <div
         aria-hidden="true"
-        className="ambient-orb -right-24 top-[-6rem] h-80 w-80 bg-[#3ee9d6]/25"
+        className="ambient-orb -right-24 top-[-6rem] h-80 w-80 bg-[#3ee9d6]/22"
       />
       <div
         aria-hidden="true"
-        className="ambient-orb -left-24 top-40 h-72 w-72 bg-[#5aa9ff]/20"
+        className="ambient-orb -left-24 top-40 h-72 w-72 bg-[#5aa9ff]/18"
         style={{ animationDelay: "-7s" }}
       />
 
@@ -108,23 +119,23 @@ export default function App() {
 
       <main
         id="main"
-        className="relative z-10 mx-auto w-full max-w-5xl px-4 pb-32 pt-5 md:pb-10"
+        className="relative z-10 mx-auto w-full max-w-5xl px-4 pb-32 pt-4 md:pb-10"
       >
         <InstallBanner />
         <NearbyNotice />
-        <AutoReceiveBar />
-        <div key={mode} className="fade-in mt-4">
-          <ActiveMode />
+
+        <div key={tab} className="fade-in mt-3">
+          {tab === "send" ? <SendView /> : <ReceiveView />}
         </div>
 
-        <footer className="mt-6 flex flex-wrap items-center justify-between gap-2 px-1 pb-2 text-[11px] text-muted/70">
-          <span>不经过服务器 · 收完核对完整性 · 本地存储</span>
-          <span>声音约 1.2 kbps · 光码 1.3 KB/帧 · 声音单条上限 512 KiB</span>
+        <footer className="mt-8 flex flex-wrap items-center justify-between gap-2 border-t border-white/6 px-1 pt-4 text-[11px] text-muted/75">
+          <span>不经过服务器 · 端到端 SHA-256 核对 · 本地离线 PWA</span>
+          <span>无声超声波 18.5–20 kHz (≤4 KB) · Base45 喷泉光码 (≤4 MB)</span>
         </footer>
       </main>
 
       <Toasts />
-      {settingsOpen ? <SettingsSheet /> : null}
+      <SettingsSheet />
     </div>
   );
 }
