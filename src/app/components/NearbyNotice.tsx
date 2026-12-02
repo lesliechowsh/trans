@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Radio, X } from "lucide-react";
+import { QrCode, X } from "lucide-react";
 
 const DISMISS_KEY = "sonicdrop:nearby-notice:v1";
 
@@ -44,14 +44,14 @@ export function NearbyNotice() {
     >
       <div className="flex items-start gap-3">
         <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-beacon/15">
-          <Radio className="h-4 w-4 text-beacon" aria-hidden="true" />
+          <QrCode className="h-4 w-4 text-beacon" aria-hidden="true" />
         </span>
         <div className="min-w-0 flex-1">
           <h3 id="nearby-notice-title" className="text-sm font-semibold text-ink">
             发送前，先留意周围环境
           </h3>
           <p className="mt-1 text-xs leading-relaxed text-muted">
-            声音和二维码都是面对面近场传播，附近的设备也能接收到。如果发送私密内容，可以顺手加一个提取密码。
+            二维码属于面对面可见光传输，屏幕内容可能被附近镜头拍到。如果发送私密内容，可以顺手加一个提取密码。
           </p>
           <div className="mt-3 flex flex-wrap items-center gap-2">
             <button type="button" onClick={dismiss} className="btn-secondary px-3 py-1.5 text-xs">

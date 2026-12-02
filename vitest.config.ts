@@ -14,12 +14,11 @@ export default defineConfig({
       provider: "istanbul",
       reporter: ["text", "json-summary", "html"],
       include: ["src/core/**/*.ts"],
-      // Exclude declaration files, pure-type contract files, and the minimal
-      // CJS/WASM dynamic loader shim; all core logic files stay strictly gated.
+      // Exclude declaration files and pure-type contract files; all core logic
+      // files stay strictly gated.
       exclude: [
         "src/core/**/*.d.ts",
         "src/core/protocol/types.ts",
-        "src/core/acoustic/ggwave-loader.ts",
       ],
       thresholds: {
         // perFile matters more than the global average: a brand-new, completely

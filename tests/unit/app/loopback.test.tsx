@@ -15,7 +15,7 @@ beforeEach(() => {
   useAppStore.setState(useAppStore.getInitialState(), true);
 });
 
-describe("diagnostics self-tests in SettingsSheet", () => {
+describe("diagnostics self-test in SettingsSheet", () => {
   it("renders PASS and JSON details inside collapsed advanced diagnostics", async () => {
     const user = userEvent.setup();
     render(<App />);
@@ -28,19 +28,7 @@ describe("diagnostics self-tests in SettingsSheet", () => {
     await user.click(diagnostics.querySelector("summary")!);
     expect(diagnostics).toHaveAttribute("open");
 
-    expect(screen.getByTestId("acoustic-loopback-result")).toHaveTextContent("尚未检测");
-    await user.click(screen.getByTestId("btn-acoustic-loopback"));
-
-    await waitFor(() =>
-      expect(screen.getByTestId("acoustic-loopback-result")).toHaveTextContent("PASS"),
-    );
-    expect(engineMock.runAcousticLoopback).toHaveBeenCalledTimes(1);
-    const acousticDetails = screen
-      .getByTestId("acoustic-loopback-result")
-      .getAttribute("data-details");
-    expect(acousticDetails).toContain('"pass":true');
-    expect(acousticDetails).toContain('"leakageDbc":-82.4');
-
+    expect(screen.getByTestId("optical-loopback-result")).toHaveTextContent("尚未检测");
     await user.click(screen.getByTestId("btn-optical-loopback"));
     await waitFor(() =>
       expect(screen.getByTestId("optical-loopback-result")).toHaveTextContent("PASS"),
@@ -51,16 +39,15 @@ describe("diagnostics self-tests in SettingsSheet", () => {
     ).toContain('"pass":true');
   });
 
-  it("renders FAIL when acoustic loopback reports failure", async () => {
-    engineMock.runAcousticLoopback.mockResolvedValue({
+  it("renders FAIL when optical loopback reports failure", async () => {
+    engineMock.runOpticalLoopback.mockResolvedValue({
       pass: false,
-      transport: "acoustic",
-      packetsSent: 1,
-      packetsDecoded: 0,
+      transport: "optical",
+      packetsSent: 4,
+      packetsDecoded: 1,
       bytes: 0,
-      durationMs: 12,
-      leakageDbc: -50,
-      detail: "未能解码自检信号，请重试。",
+      durationMs: 18,
+      detail: "仅识别 1/4 帧，未能重组完整消息。",
     });
     const user = userEvent.setup();
     render(<App />);
@@ -68,10 +55,10 @@ describe("diagnostics self-tests in SettingsSheet", () => {
     await user.click(screen.getByTestId("settings-button"));
     const diagnostics = screen.getByTestId("advanced-diagnostics");
     await user.click(diagnostics.querySelector("summary")!);
-    await user.click(screen.getByTestId("btn-acoustic-loopback"));
+    await user.click(screen.getByTestId("btn-optical-loopback"));
 
     await waitFor(() =>
-      expect(screen.getByTestId("acoustic-loopback-result")).toHaveTextContent("FAIL"),
+      expect(screen.getByTestId("optical-loopback-result")).toHaveTextContent("FAIL"),
     );
   });
 });

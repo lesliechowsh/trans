@@ -27,12 +27,12 @@ function buildWithMagic(magic: readonly number[], totalLength: number, seed = 0x
 describe("pipeline/common-formats (end-to-end 100% bit-exact SHA-256 matrix)", () => {
   it("round-trips short text / OTP / URL / ZH+EN snippet with bit-exact integrity", async () => {
     const samples = [
-      { label: "OTP", text: "482910", expectAcoustic: true },
-      { label: "Short URL", text: "https://sonicdrop.example/share?id=abc123", expectAcoustic: true },
+      { label: "OTP", text: "482910", expectFraming: "static-qr" as const },
+      { label: "Short URL", text: "https://leslie.chow.sh/trans/?id=abc123", expectFraming: "static-qr" as const },
       {
         label: "ZH+EN snippet",
-        text: "声传 SonicDrop 测试：验证码 482910，会议室 B3-402，链接 https://meet.example.com/room/offline-sync-2026，请确认文档已同步并检查离线模式状态。Please verify SHA-256 checksum before saving.",
-        expectAcoustic: false,
+        text: "光传 Trans 测试：验证码 482910，会议室 B3-402，链接 https://meet.example.com/room/offline-sync-2026，请确认文档已同步并检查离线模式状态。Please verify SHA-256 checksum before saving.",
+        expectFraming: "static-qr" as const,
       },
     ];
 
@@ -46,7 +46,8 @@ describe("pipeline/common-formats (end-to-end 100% bit-exact SHA-256 matrix)", (
       });
       expect(decision.format.category, sample.label).toBe("text");
       expect(decision.lossy.status, sample.label).toBe("lossless");
-      expect(decision.transport.recommended === "acoustic", sample.label).toBe(sample.expectAcoustic);
+      expect(decision.transport.recommended, sample.label).toBe("optical");
+      expect(decision.transport.opticalFraming, sample.label).toBe(sample.expectFraming);
 
       const packed = await packPayload({ kind: "text", text: sample.text });
       const unpacked = await unpackPayload(packed.bytes);

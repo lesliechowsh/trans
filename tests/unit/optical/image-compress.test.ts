@@ -349,17 +349,11 @@ describe("optical/pipeline-client off-thread APIs (direct fallback)", () => {
       },
       sha256: "0".repeat(64),
       advice: {
-        recommended: "acoustic",
+        recommended: "optical",
         reason: "",
-        acousticEtaSec: {
-          "ultra-silent": 1,
-          "high-silent": 1,
-          "fast-silent": 1,
-          "robust-silent": 1,
-        },
-        opticalEtaSec: { robust: 1, balanced: 1, turbo: 1 },
-        acousticAllowed: true,
-        acousticHardCapBytes: 512,
+        opticalDensity: "robust",
+        opticalFraming: "static-qr",
+        opticalEtaSec: { robust: 0.5, balanced: 0.5, turbo: 0.5 },
       },
     });
     expect(frames).toEqual(["SD2S:MOCK"]);

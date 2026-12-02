@@ -1,21 +1,18 @@
 /**
- * SonicDrop 2.0 live Vite `dev:https` browser E2E, driven by ego-browser.
+ * Trans (光传) live Vite `dev:https` browser E2E, driven by ego-browser.
  *
  * Exercises EVERY real dev-mode interactive path against `HTTPS=1 vite`:
- *   1. Receive page mounts (`app-title`, `receive-mode-acoustic`, `btn-listen` visible)
+ *   1. Receive page mounts directly on optical viewfinder (`app-title`, `camera-video`, `btn-light-listen` visible; zero mic UI)
  *   2. Zero-jargon consumer UI gate on Receive & Send tabs
- *   3. No pre-send placeholder QR (`qr-canvas === null` before clicking `btn-send`, even on `channel-optical`)
- *   4. Ultrasonic send (`channel-acoustic` → `btn-send` → `btn-stop` + `send-progress` → `btn-stop`)
- *   5. Optical static QR (`channel-optical`, short URL → `qr-canvas` + `send-progress` → `btn-stop`)
- *   6. Optical multi-frame Fountain QR (high-entropy incompressible >= 1500 B ASCII → `qr-canvas`
- *      + multi-frame progress → `btn-stop`)
- *   7. Password-protected encryption toggle + fill + optical send → `btn-stop`
- *   8. Settings modal (`advanced-diagnostics`) → Acoustic loopback (`PASS` + `leakageDbc <= -70`)
- *      + Optical loopback (`PASS`, real `zxing-wasm` in Vite dev)
- *   9. Receive tab mode switching (`receive-mode-optical` ↔ `receive-mode-acoustic`)
- *  10. Zero runtime errors (`pageerror`, `console.error`, `unhandledrejection`) & zero HTTP >= 400
+ *   3. No pre-send placeholder QR (`qr-canvas === null` before clicking `btn-send`)
+ *   4. Optical static QR (short URL → `qr-canvas` + `sending-preview` + `send-progress` → `btn-stop`)
+ *   5. Optical multi-frame Fountain QR (high-entropy incompressible >= 1500 B ASCII → `qr-canvas`
+ *      + `sending-preview` + multi-frame progress → `btn-stop`)
+ *   6. Password-protected encryption toggle + fill + optical send → `btn-stop`
+ *   7. Settings modal (`advanced-diagnostics`) → install guide + toast stacking + Optical loopback (`PASS`, real `zxing-wasm` in Vite dev)
+ *   8. Zero runtime errors (`pageerror`, `console.error`, `unhandledrejection`) & zero HTTP >= 400
  *      resource entries in `performance.getEntriesByType("resource")`
- *  11. Screenshot → `.verify/e2e-dev.png`
+ *   9. Screenshot → `.verify/e2e-dev.png`
  */
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -31,7 +28,6 @@ const FAILURE_HTML = path.join(ROOT, ".verify", "e2e-dev-failure.html");
 const LOOPBACK_TIMEOUT_MS = 120_000;
 const LOAD_TIMEOUT_MS = 45_000;
 const SEND_TIMEOUT_MS = 30_000;
-const MAX_AUDIBLE_LEAKAGE_DBC = -70;
 const BANNED_JARGON_RE =
   /\b(kHz|dBc|Base45|RaptorQ|ZXing|WASM|AES-256-GCM|SHA-256|dBFS|SNR)\b|水滴|互调失真|发射电平|喷泉容错/i;
 
@@ -175,13 +171,13 @@ async function openDiagnosticsInSettings(page) {
       else details.setAttribute("open", "");
     }
   });
-  await page.waitForSelector("[data-testid=btn-acoustic-loopback]", {
+  await page.waitForSelector("[data-testid=btn-optical-loopback]", {
     timeout: 10_000,
     state: "visible",
   });
 }
 
-async function waitForLoopbackResult(page, testId, timeout, opts = {}) {
+async function waitForLoopbackResult(page, testId, timeout) {
   try {
     await page.waitForFunction(
       (id) => {
@@ -224,23 +220,13 @@ async function waitForLoopbackResult(page, testId, timeout, opts = {}) {
     typeof report.sha256 === "string" && /^[0-9a-f]{64}$/.test(report.sha256),
     "invalid sha256",
   );
-  if (opts.requireLeakageGate) {
-    assert(
-      typeof report.leakageDbc === "number" && Number.isFinite(report.leakageDbc),
-      `missing numeric leakageDbc: ${details.slice(0, 400)}`,
-    );
-    assert(
-      report.leakageDbc <= MAX_AUDIBLE_LEAKAGE_DBC,
-      `leakageDbc ${report.leakageDbc} > ${MAX_AUDIBLE_LEAKAGE_DBC} dBc`,
-    );
-  }
   return text.length > 140 ? `${text.slice(0, 140)}…` : text;
 }
 
 async function run() {
   mkdirSync(path.dirname(SHOT_PATH), { recursive: true });
   rmSync(SHOT_PATH, { force: true });
-  const task = await taskSpace(`SonicDrop Dev-HTTPS E2E ${new Date().toISOString()}`);
+  const task = await taskSpace(`Trans Dev-HTTPS E2E ${new Date().toISOString()}`);
   let page = null;
 
   try {
@@ -265,14 +251,21 @@ async function run() {
       source: ERROR_CAPTURE_INIT_SCRIPT,
     });
 
-    // 1. Receive page mounts on HTTPS Vite dev server.
+    // 1. Receive page mounts on HTTPS Vite dev server directly on optical viewfinder.
     const loaded = await check("dev-app-load", async () => {
       await page.goto(APP_URL, { timeout: LOAD_TIMEOUT_MS, waitUntil: "load" });
       await page.waitForSelector("[data-testid=app-title]", { timeout: 20_000, state: "visible" });
-      await page.waitForSelector("[data-testid=receive-mode-acoustic]", {
+      await page.waitForSelector("[data-testid=btn-light-listen]", {
         timeout: 15_000,
         state: "visible",
       });
+      const hasMicUi = await page.evaluate(() =>
+        Boolean(
+          document.querySelector("[data-testid=header-mic-status]") ||
+            document.querySelector("[data-testid=receive-mode-acoustic]"),
+        ),
+      );
+      assert(!hasMicUi, "legacy acoustic/mic UI still rendered in Receive view/header");
       const title = (await page.title()).trim();
       assert(title.length > 0, "document.title is empty");
       return `loaded ${APP_URL} (title="${title}")`;
@@ -296,67 +289,10 @@ async function run() {
       return "0 banned technical terms; qr-canvas absent before sending";
     });
 
-    // 3. Ultrasonic send in dev mode: verify default auto-mode 60 B URL displays「声音发送」
-    //    and launches Sound (no QR code!) via acoustic.worker.ts + @vpalmisano/ggwave.
-    await check("dev-ultrasonic-send", async () => {
-      await page.fill(
-        "[data-testid=send-textarea]",
-        "https://sonicdrop.local/dev-auto-sound?token=1234567890",
-      );
-      await page.waitForTimeout(100);
-      const btnText = await page.evaluate(
-        () => document.querySelector("[data-testid=btn-send]")?.textContent?.trim() ?? "",
-      );
-      assert(
-        btnText.includes("声音发送"),
-        `expected default auto-mode btn-send to show 声音发送 for 60 B URL, got: "${btnText}"`,
-      );
-      await scrollToTestId(page, "btn-send");
-      await page.click("[data-testid=btn-send]", { label: "start auto acoustic send" });
-
-      await page.waitForFunction(
-        () => {
-          const stop = document.querySelector("[data-testid=btn-stop]");
-          const progress = document.querySelector("[data-testid=send-progress]")?.textContent ?? "";
-          return (
-            Boolean(stop && !stop.disabled && stop.getClientRects().length > 0) &&
-            progress.trim().length > 0
-          );
-        },
-        undefined,
-        { timeout: SEND_TIMEOUT_MS },
-      );
-
-      const qrAppeared = await page.evaluate(() =>
-        Boolean(document.querySelector("[data-testid=qr-canvas]")),
-      );
-      assert(!qrAppeared, "clicking 声音发送 unexpectedly rendered a QR code");
-      const previewText = await page.evaluate(() => {
-        const el = document.querySelector("[data-testid=sending-preview]");
-        return el && el.getClientRects().length > 0 ? el.textContent?.trim() ?? "" : "";
-      });
-      assert(
-        previewText.includes("dev-auto-sound"),
-        `sending-preview missing active ultrasonic text: "${previewText}"`,
-      );
-      await assertNoTechJargon(page, "send-tab-acoustic-active");
-      const progressText = await page.evaluate(
-        () => document.querySelector("[data-testid=send-progress]")?.textContent?.trim() ?? "",
-      );
-      await stopActiveSend(page);
-      return `auto 60 B acoustic worker active & stopped (${progressText.slice(0, 60)})`;
-    });
-
-    // 4. Optical static QR fast-path in dev mode (also verify no placeholder QR before btn-send).
+    // 3. Optical static QR fast-path in dev mode.
     await check("dev-optical-static-qr", async () => {
-      await page.fill("[data-testid=send-textarea]", "https://sonicdrop.local/dev-static");
-      await scrollToTestId(page, "channel-optical");
-      await page.click("[data-testid=channel-optical]", { label: "select optical channel" });
+      await page.fill("[data-testid=send-textarea]", "https://leslie.chow.sh/trans/?dev=static");
       await page.waitForTimeout(100);
-      const preSendOpticalQr = await page.evaluate(() =>
-        Boolean(document.querySelector("[data-testid=qr-canvas]")),
-      );
-      assert(!preSendOpticalQr, "placeholder qr-canvas rendered after selecting channel-optical");
       await assertNoTechJargon(page, "send-tab-optical-idle");
       await scrollToTestId(page, "btn-send");
       await page.click("[data-testid=btn-send]", { label: "start static optical send" });
@@ -382,7 +318,7 @@ async function run() {
         return el && el.getClientRects().length > 0 ? el.textContent?.trim() ?? "" : "";
       });
       assert(
-        previewText.includes("dev-static"),
+        previewText.includes("dev=static"),
         `sending-preview missing active static QR text: "${previewText}"`,
       );
       await assertNoTechJargon(page, "send-tab-optical-static");
@@ -393,12 +329,10 @@ async function run() {
       return `static QR rendered (${progressText})`;
     });
 
-    // 5. Optical multi-frame Fountain QR (high-entropy >= 1500 B ASCII -> proves RaptorQ WASM in Vite dev).
+    // 4. Optical multi-frame Fountain QR (high-entropy >= 1500 B ASCII -> proves RaptorQ WASM in Vite dev).
     await check("dev-optical-fountain-qr", async () => {
       const highEntropy = makeIncompressibleText(1800);
       await page.fill("[data-testid=send-textarea]", highEntropy);
-      await scrollToTestId(page, "channel-optical");
-      await page.click("[data-testid=channel-optical]", { label: "select optical channel" });
       await scrollToTestId(page, "btn-send");
       await page.click("[data-testid=btn-send]", { label: "start fountain optical send" });
 
@@ -469,8 +403,8 @@ async function run() {
       return "password-protected send started & stopped cleanly";
     });
 
-    // 7. Settings modal -> offline install guide + toast stacking + collapsed advanced-diagnostics loopbacks.
-    await check("dev-loopbacks", async () => {
+    // 6. Settings modal -> offline install guide + toast stacking + collapsed advanced-diagnostics optical loopback.
+    await check("dev-optical-loopback", async () => {
       await openDiagnosticsInSettings(page);
       try {
         await scrollToTestId(page, "btn-settings-install");
@@ -495,15 +429,6 @@ async function run() {
           `dev install toast stacking invalid: ${JSON.stringify(stack)}`,
         );
 
-        await scrollToTestId(page, "btn-acoustic-loopback");
-        await page.click("[data-testid=btn-acoustic-loopback]", { label: "run acoustic loopback" });
-        const acousticText = await waitForLoopbackResult(
-          page,
-          "acoustic-loopback-result",
-          LOOPBACK_TIMEOUT_MS,
-          { requireLeakageGate: true },
-        );
-
         await scrollToTestId(page, "btn-optical-loopback");
         await page.click("[data-testid=btn-optical-loopback]", { label: "run optical loopback" });
         const opticalText = await waitForLoopbackResult(
@@ -511,7 +436,7 @@ async function run() {
           "optical-loopback-result",
           LOOPBACK_TIMEOUT_MS,
         );
-        return `acoustic=[${acousticText}] | optical=[${opticalText}]`;
+        return `optical=[${opticalText}]`;
       } finally {
         await page.keyboard.press("Escape");
         await page.waitForFunction(
@@ -522,21 +447,20 @@ async function run() {
       }
     });
 
-    // 8. Receive tab mode switching.
-    await check("dev-receive-modes", async () => {
+    // 7. Return to Receive tab optical viewfinder.
+    await check("dev-receive-viewfinder", async () => {
       await scrollToTestId(page, "tab-receive");
       await page.click("[data-testid=tab-receive]", { label: "open receive tab" });
-      await page.waitForSelector("[data-testid=receive-mode-optical]", {
+      await page.waitForSelector("[data-testid=camera-video]", {
+        timeout: 10_000,
+        state: "attached",
+      });
+      await page.waitForSelector("[data-testid=btn-light-listen]", {
         timeout: 10_000,
         state: "visible",
       });
-      await page.click("[data-testid=receive-mode-optical]", { label: "switch to optical receive" });
       await assertNoTechJargon(page, "receive-tab-optical");
-      await page.click("[data-testid=receive-mode-acoustic]", {
-        label: "switch back to acoustic receive",
-      });
-      await assertNoTechJargon(page, "receive-tab-acoustic");
-      return "receive-mode-optical <-> receive-mode-acoustic verified (0 jargon)";
+      return "optical viewfinder ready on receive tab (0 jargon)";
     });
 
     // 9. Zero runtime errors & zero HTTP >= 400 resource fetches.

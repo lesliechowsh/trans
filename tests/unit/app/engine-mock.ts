@@ -1,8 +1,5 @@
 import { vi } from "vitest";
 import type {
-  AcousticReceiveController,
-  AcousticReceiveHandlers,
-  AcousticSendController,
   LoopbackReport,
   OpticalReceiveController,
   OpticalReceiveHandlers,
@@ -14,20 +11,14 @@ import type {
 } from "../../../src/app/types";
 
 export const sampleAdvice: TransportAdvice = {
-  recommended: "acoustic",
-  reason: "Compact text payload fits in the silent ultrasound sweet spot.",
-  acousticAllowed: true,
-  acousticHardCapBytes: 512,
-  acousticEtaSec: {
-    "ultra-silent": 2.4,
-    "high-silent": 2.4,
-    "fast-silent": 1.3,
-    "robust-silent": 4.2,
-  },
+  recommended: "optical",
+  reason: "Compact text payload fits in a single static QR frame (robust).",
+  opticalDensity: "robust",
+  opticalFraming: "static-qr",
   opticalEtaSec: {
-    robust: 0.5,
-    balanced: 0.5,
-    turbo: 0.5,
+    robust: 0.2,
+    balanced: 0.2,
+    turbo: 0.2,
   },
 };
 
@@ -45,20 +36,8 @@ export const preparedPayload: PreparedSendPayload = {
   },
   sha256: "a".repeat(64),
   advice: sampleAdvice,
-  textPreview: "你好声传",
+  textPreview: "你好光传",
   subkind: "text",
-};
-
-export const acousticPassReport: LoopbackReport = {
-  pass: true,
-  transport: "acoustic",
-  packetsSent: 1,
-  packetsDecoded: 1,
-  bytes: 6,
-  durationMs: 42,
-  sha256: "a".repeat(64),
-  leakageDbc: -82.4,
-  detail: "声音通道自检通过 · 静音与校验正常",
 };
 
 export const opticalPassReport: LoopbackReport = {
@@ -72,27 +51,12 @@ export const opticalPassReport: LoopbackReport = {
   detail: "扫码通道自检通过（4/4 帧校验一致）",
 };
 
-export function makeAcousticSendController(): AcousticSendController {
-  return {
-    pause: vi.fn(),
-    resume: vi.fn(),
-    stop: vi.fn(),
-    paused: false,
-  };
-}
-
 export function makeOpticalSendController(): OpticalSendController {
   return {
     pause: vi.fn(),
     resume: vi.fn(),
     stop: vi.fn(),
     paused: false,
-  };
-}
-
-export function makeAcousticReceiveController(): AcousticReceiveController {
-  return {
-    stop: vi.fn(async () => undefined),
   };
 }
 
@@ -111,7 +75,6 @@ export function makeOpticalReceiveController(): OpticalReceiveController {
 
 export const engineMock = {
   initCoreRuntime: vi.fn(),
-  primeAudio: vi.fn(),
   previewTransportAdvice: vi.fn(),
   classifyText: vi.fn(),
   preparePayload: vi.fn(),
@@ -119,24 +82,18 @@ export const engineMock = {
   compressImageFile: vi.fn(),
   inspectIncomingEnvelope: vi.fn(),
   unpackIncomingEnvelope: vi.fn(),
-  startAcousticSend: vi.fn(),
-  startAcousticReceive: vi.fn(),
-  emitAcousticAck: vi.fn(),
   startOpticalSend: vi.fn(),
   startOpticalReceive: vi.fn(),
-  runAcousticLoopback: vi.fn(),
   runOpticalLoopback: vi.fn(),
 };
 
 export function resetEngineMock(): void {
   engineMock.initCoreRuntime.mockReset().mockResolvedValue(undefined);
-  engineMock.primeAudio.mockReset();
   engineMock.previewTransportAdvice
     .mockReset()
     .mockImplementation((bytes: number, _kind: PayloadKind): TransportAdvice => ({
       ...sampleAdvice,
-      recommended: bytes > 120 ? "optical" : "acoustic",
-      acousticAllowed: bytes <= 512,
+      opticalFraming: bytes <= 340 ? "static-qr" : "fountain-qr",
     }));
   engineMock.classifyText.mockReset().mockImplementation((text: string): TextSubkind => {
     const trimmed = text.trim();
@@ -163,38 +120,19 @@ export function resetEngineMock(): void {
     ok: true,
     payload: {
       metadata: preparedPayload.metadata,
-      data: new TextEncoder().encode("你好声传"),
-      text: "你好声传",
+      data: new TextEncoder().encode("你好光传"),
+      text: "你好光传",
       sha256: preparedPayload.sha256,
     },
     subkind: "text",
   });
-  engineMock.startAcousticSend
-    .mockReset()
-    .mockImplementation(async () => makeAcousticSendController());
-  engineMock.startAcousticReceive
-    .mockReset()
-    .mockImplementation(async () => makeAcousticReceiveController());
-  engineMock.emitAcousticAck.mockReset().mockResolvedValue(undefined);
   engineMock.startOpticalSend
     .mockReset()
     .mockImplementation(async () => makeOpticalSendController());
   engineMock.startOpticalReceive
     .mockReset()
     .mockImplementation(async () => makeOpticalReceiveController());
-  engineMock.runAcousticLoopback.mockReset().mockResolvedValue(acousticPassReport);
   engineMock.runOpticalLoopback.mockReset().mockResolvedValue(opticalPassReport);
-}
-
-export function captureAcousticReceiveHandlers(engine: typeof engineMock): {
-  handlers: AcousticReceiveHandlers | null;
-} {
-  const box: { handlers: AcousticReceiveHandlers | null } = { handlers: null };
-  engine.startAcousticReceive.mockImplementation(async (handlers: AcousticReceiveHandlers) => {
-    box.handlers = handlers;
-    return makeAcousticReceiveController();
-  });
-  return box;
 }
 
 export function captureOpticalReceiveHandlers(engine: typeof engineMock): {

@@ -1,6 +1,6 @@
 /**
  * Pluggable, priority-ordered rule contracts and built-in rules for the
- * SonicDrop unified transfer decision engine.
+ * Trans unified optical transfer decision engine.
  *
  * Pure TypeScript — zero DOM, zero WASM runtime dependencies.
  * Reuses single-source constants from `src/core/optical/presets.ts` and
@@ -8,9 +8,8 @@
  */
 
 import { OPTICAL_DENSITIES, recommendOpticalDensity } from "../optical/presets";
-import { ACOUSTIC_THROUGHPUT_BPS, OPTICAL_THROUGHPUT_BPS } from "../pipeline/advisor";
+import { OPTICAL_THROUGHPUT_BPS, estimateOpticalTransportEta } from "../pipeline/advisor";
 import type {
-  AcousticProfileId,
   CompressionCodec,
   OpticalDensityId,
   PayloadKind,
@@ -19,10 +18,6 @@ import type {
 import type { FormatDescriptor } from "./formats";
 
 export interface DecisionThresholds {
-  readonly acousticSweetSpotBytes: number;
-  readonly acousticSoftCapBytes: number;
-  readonly acousticHardCapBytes: number;
-  readonly compactTextMaxBytes: number;
   readonly brotliShortThresholdBytes: number;
   readonly losslessMinGainRatio: number;
   readonly maxMessageBytes: number;
@@ -33,10 +28,6 @@ export interface DecisionThresholds {
 }
 
 export const DEFAULT_DECISION_THRESHOLDS: DecisionThresholds = Object.freeze({
-  acousticSweetSpotBytes: 120,
-  acousticSoftCapBytes: 256,
-  acousticHardCapBytes: 512,
-  compactTextMaxBytes: 57,
   brotliShortThresholdBytes: 1024,
   losslessMinGainRatio: 0.95,
   maxMessageBytes: 4 * 1024 * 1024,
@@ -57,7 +48,7 @@ export interface DecisionInput {
   readonly mime?: string;
   readonly encrypted?: boolean;
   readonly compress?: boolean;
-  readonly preferredChannel?: "auto" | TransportKind;
+  readonly preferredDensity?: OpticalDensityId;
   readonly viewportWidthPx?: number;
   /** Global setting: opt-in automatic lossy image compression (MUST default false). */
   readonly autoCompressLossy?: boolean;
@@ -74,7 +65,6 @@ export interface DecisionContext {
   readonly rawBytes: number;
   readonly encrypted: boolean;
   readonly compress: boolean;
-  readonly preferredChannel: "auto" | TransportKind;
 }
 
 /* ------------------------------------------------------------------ *
@@ -110,12 +100,8 @@ export interface LossyPolicyPlan {
 export interface TransportPlan {
   readonly selected: TransportKind;
   readonly recommended: TransportKind;
-  readonly acousticAllowed: boolean;
-  readonly acousticHardCapBytes: number;
-  readonly acousticFraming?: "compact-text" | "chunk-xor";
   readonly opticalDensity: OpticalDensityId;
   readonly opticalFraming: "static-qr" | "fountain-qr";
-  readonly acousticEtaSec: Readonly<Record<AcousticProfileId, number>>;
   readonly opticalEtaSec: Readonly<Record<OpticalDensityId, number>>;
   readonly ruleId: string;
   readonly reason: string;
@@ -350,31 +336,15 @@ export const BUILTIN_LOSSY_RULES: readonly LossyPolicyRule[] = [
 ];
 
 /* ------------------------------------------------------------------ *
- * Built-In Transport Rules (Single Source for Pre-Pack & Post-Pack)
+ * Built-In Optical Transport Rules (Single Source for Pre-Pack & Post-Pack)
  * ------------------------------------------------------------------ */
-
-function roundTenth(value: number): number {
-  return Math.round(value * 10) / 10;
-}
-
-function estimateAcousticEta(bytes: number, bps: number): number {
-  if (bytes <= 0) return 0;
-  const effectiveBytes = bytes <= 64 ? Math.max(16, bytes) : bytes * 1.25;
-  return roundTenth(effectiveBytes / bps);
-}
-
-function estimateOpticalEta(bytes: number, bps: number): number {
-  if (bytes <= 0) return 0;
-  return Math.max(0.2, roundTenth((bytes * 1.1) / bps));
-}
 
 export const BUILTIN_TRANSPORT_RULES: readonly TransportRule[] = [
   {
-    id: "default-airgap-transport",
+    id: "default-optical-transport",
     priority: 500,
     evaluate(ctx) {
-      const { thresholds, rawBytes, encrypted, preferredChannel } = ctx;
-      const isPlainUnencryptedText = ctx.input.kind === "text" && !encrypted;
+      const { thresholds, rawBytes, encrypted } = ctx;
       const hasWire =
         ctx.input.wireBytes !== undefined &&
         Number.isFinite(ctx.input.wireBytes) &&
@@ -384,73 +354,33 @@ export const BUILTIN_TRANSPORT_RULES: readonly TransportRule[] = [
         ? thresholds.envelopeOverheadEncryptedBytes
         : thresholds.envelopeOverheadPlainBytes;
 
-      const effectiveBytes = hasWire
-        ? ctx.input.wireBytes!
-        : isPlainUnencryptedText
-          ? rawBytes
-          : rawBytes + overhead;
+      const effectiveBytes = hasWire ? ctx.input.wireBytes! : rawBytes + overhead;
 
-      const acousticAllowed = hasWire
-        ? ctx.input.wireBytes! <= thresholds.acousticHardCapBytes ||
-          (isPlainUnencryptedText && rawBytes <= thresholds.acousticHardCapBytes)
-        : isPlainUnencryptedText
-          ? rawBytes <= thresholds.acousticHardCapBytes
-          : rawBytes + overhead <= thresholds.acousticHardCapBytes;
-
-      const recommended: TransportKind =
-        isPlainUnencryptedText && rawBytes <= thresholds.acousticSweetSpotBytes
-          ? "acoustic"
-          : "optical";
-
-      const selected: TransportKind = !acousticAllowed
-        ? "optical"
-        : preferredChannel === "acoustic"
-          ? "acoustic"
-          : preferredChannel === "optical"
-            ? "optical"
-            : recommended;
-
-      const acousticFraming: "compact-text" | "chunk-xor" | undefined = acousticAllowed
-        ? isPlainUnencryptedText && !ctx.input.name && rawBytes <= thresholds.compactTextMaxBytes
-          ? "compact-text"
-          : "chunk-xor"
-        : undefined;
-
-      const opticalDensity = recommendOpticalDensity(effectiveBytes, ctx.input.viewportWidthPx);
+      const opticalDensity =
+        ctx.input.preferredDensity ??
+        recommendOpticalDensity(effectiveBytes, ctx.input.viewportWidthPx);
       const preset = OPTICAL_DENSITIES[opticalDensity];
       const opticalFraming: "static-qr" | "fountain-qr" =
         effectiveBytes <= preset.singleFrameMaxBytes ? "static-qr" : "fountain-qr";
 
-      const acousticEtaSec: Record<AcousticProfileId, number> = {
-        "ultra-silent": estimateAcousticEta(effectiveBytes, ACOUSTIC_THROUGHPUT_BPS["ultra-silent"]),
-        "high-silent": estimateAcousticEta(effectiveBytes, ACOUSTIC_THROUGHPUT_BPS["high-silent"]),
-        "fast-silent": estimateAcousticEta(effectiveBytes, ACOUSTIC_THROUGHPUT_BPS["fast-silent"]),
-        "robust-silent": estimateAcousticEta(effectiveBytes, ACOUSTIC_THROUGHPUT_BPS["robust-silent"]),
-      };
-
       const opticalEtaSec: Record<OpticalDensityId, number> = {
-        robust: estimateOpticalEta(effectiveBytes, OPTICAL_THROUGHPUT_BPS.robust),
-        balanced: estimateOpticalEta(effectiveBytes, OPTICAL_THROUGHPUT_BPS.balanced),
-        turbo: estimateOpticalEta(effectiveBytes, OPTICAL_THROUGHPUT_BPS.turbo),
+        robust: estimateOpticalTransportEta(effectiveBytes, OPTICAL_THROUGHPUT_BPS.robust),
+        balanced: estimateOpticalTransportEta(effectiveBytes, OPTICAL_THROUGHPUT_BPS.balanced),
+        turbo: estimateOpticalTransportEta(effectiveBytes, OPTICAL_THROUGHPUT_BPS.turbo),
       };
 
-      const reason = !acousticAllowed
-        ? `Payload (${effectiveBytes} B) exceeds ${thresholds.acousticHardCapBytes} B acoustic cap; using optical ${opticalDensity} (${opticalFraming}).`
-        : selected === "acoustic"
-          ? `Compact payload (${effectiveBytes} B) uses hands-free silent ultrasound (${acousticFraming}).`
-          : `Payload (${effectiveBytes} B) uses optical ${opticalDensity} (${opticalFraming}).`;
+      const reason =
+        opticalFraming === "static-qr"
+          ? `Compact payload (${effectiveBytes} B) fits in a single static QR frame (${opticalDensity}).`
+          : `Payload (${effectiveBytes} B) uses adaptive ${opticalDensity} RaptorQ fountain QR frames.`;
 
       return {
-        selected,
-        recommended,
-        acousticAllowed,
-        acousticHardCapBytes: thresholds.acousticHardCapBytes,
-        ...(acousticFraming !== undefined ? { acousticFraming } : {}),
+        selected: "optical",
+        recommended: "optical",
         opticalDensity,
         opticalFraming,
-        acousticEtaSec,
         opticalEtaSec,
-        ruleId: "default-airgap-transport",
+        ruleId: "default-optical-transport",
         reason,
       };
     },

@@ -9,7 +9,6 @@ import { TabBar } from "./components/TabBar";
 import { Toasts } from "./components/Toasts";
 import * as engine from "./engine";
 import { initInstallPrompt } from "./install";
-import { maybeAutoStartAcousticReceive } from "./receive-service";
 import { useAppStore } from "./store";
 import { consumeShareTargetQuery } from "./util";
 
@@ -29,28 +28,17 @@ export default function App() {
       store.setDraftText(shared);
       store.setTab("send");
       store.pushToast("已载入分享内容，点击即可发送", "info");
+    } else if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      const requestedTab = params.get("tab");
+      if (requestedTab === "send" || requestedTab === "receive") {
+        useAppStore.getState().setTab(requestedTab);
+        params.delete("tab");
+        const remaining = params.toString();
+        const nextUrl = `${window.location.pathname}${remaining ? `?${remaining}` : ""}${window.location.hash}`;
+        window.history.replaceState(null, "", nextUrl);
+      }
     }
-  }, []);
-
-  // Always-on sound listen when mic permission was already granted.
-  useEffect(() => {
-    void maybeAutoStartAcousticReceive();
-    const onVisible = () => {
-      if (document.visibilityState === "visible") {
-        void maybeAutoStartAcousticReceive();
-      }
-    };
-    const onGesture = () => {
-      if (!useAppStore.getState().listening) {
-        void maybeAutoStartAcousticReceive();
-      }
-    };
-    document.addEventListener("visibilitychange", onVisible);
-    window.addEventListener("pointerdown", onGesture, { once: true });
-    return () => {
-      document.removeEventListener("visibilitychange", onVisible);
-      window.removeEventListener("pointerdown", onGesture);
-    };
   }, []);
 
   useEffect(() => {
@@ -62,13 +50,6 @@ export default function App() {
   useEffect(() => {
     if (import.meta.env.VITE_E2E !== "1") return;
     window.__sonicdrop = {
-      runAcousticLoopback: async () => {
-        const store = useAppStore.getState();
-        store.setLoopbackRunning("acoustic", true);
-        const report = await engine.runAcousticLoopback();
-        useAppStore.getState().setLoopback("acoustic", report);
-        return report;
-      },
       runOpticalLoopback: async () => {
         const store = useAppStore.getState();
         store.setLoopbackRunning("optical", true);
@@ -80,9 +61,6 @@ export default function App() {
         const state = useAppStore.getState();
         return {
           tab: state.tab,
-          sendChannel: state.sendChannel,
-          receiveMode: state.receiveMode,
-          listening: state.listening,
           settings: state.settings,
           incomingCount: state.incoming.length,
           historyCount: state.history.length,

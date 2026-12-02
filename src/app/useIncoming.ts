@@ -1,10 +1,10 @@
 /**
- * Unified incoming payload & progress ingestion for Sound and QR receivers.
+ * Unified incoming payload & progress ingestion for QR optical receiver.
  *
  * Handles:
  *  - Multi-frame receiving progress cards
  *  - Encrypted envelopes (`needsPassphrase` -> inline password unlock card)
- *  - Verified plaintext envelopes & compact text frames -> display + local history
+ *  - Verified plaintext envelopes -> display + local history
  *  - Opt-in clipboard auto-copy (strictly off by default)
  */
 
@@ -46,7 +46,7 @@ export function acceptIncomingProgress(
     msgId,
     transport,
     kind: "file",
-    name: transport === "acoustic" ? "正在接收声音消息…" : "正在接收二维码消息…",
+    name: "正在接收光码消息…",
     mime: "application/octet-stream",
     size: 0,
     encrypted: false,

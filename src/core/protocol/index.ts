@@ -1,5 +1,5 @@
 /**
- * SonicDrop protocol core utilities and shared contract types.
+ * Trans (光传) protocol core utilities and shared contract types.
  *
  * Pure TypeScript: no DOM APIs and no Node Buffer. Safe to run in a Web Worker.
  */
@@ -22,7 +22,6 @@ export type {
   DecodedPayload,
   TransportKind,
   TransportAdvice,
-  AcousticProfileId,
   OpticalDensityId,
   TransferPhase,
   TransferProgress,

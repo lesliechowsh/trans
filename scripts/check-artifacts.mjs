@@ -8,12 +8,13 @@
  * that the manifest is coherent and its icons exist, and that no JS/CSS chunk
  * exceeds the size budget. Documented thresholds intentionally match
  * vite.config.ts (`maximumFileSizeToCacheInBytes: 6 MiB`) with headroom for the
- * self-hosted WASM codecs (`raptorq`, `zxing-wasm`, `ggwave`).
+ * self-hosted WASM codecs (`raptorq`, `zxing-wasm`, `brotli-wasm`, `jpegxl`).
  */
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { inflateSync } from "node:zlib";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DIST = path.join(ROOT, "dist");
@@ -51,6 +52,106 @@ function relative(file) {
 
 function kib(bytes) {
   return `${(bytes / 1024).toFixed(1)} KiB`;
+}
+
+function paethPredictor(a, b, c) {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  if (pa <= pb && pa <= pc) return a;
+  if (pb <= pc) return b;
+  return c;
+}
+
+/**
+ * Pure-Node PNG header + alpha-channel inspector (8-bit RGB/RGBA, non-interlaced).
+ * Verifies exact pixel dimensions and detects any non-opaque pixel (important
+ * for iOS `apple-touch-icon` and Android `maskable` icons).
+ */
+function readPngMetadataAndOpacity(filePath) {
+  const buf = readFileSync(filePath);
+  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  if (buf.length < 33 || !buf.subarray(0, 8).equals(sig)) {
+    throw new Error("not a valid PNG signature");
+  }
+
+  let offset = 8;
+  let width = 0;
+  let height = 0;
+  let bitDepth = 0;
+  let colorType = 0;
+  let interlace = 0;
+  const idatChunks = [];
+
+  while (offset + 12 <= buf.length) {
+    const length = buf.readUInt32BE(offset);
+    const type = buf.subarray(offset + 4, offset + 8).toString("ascii");
+    const dataStart = offset + 8;
+    const dataEnd = dataStart + length;
+    if (dataEnd + 4 > buf.length) break;
+
+    if (type === "IHDR") {
+      width = buf.readUInt32BE(dataStart);
+      height = buf.readUInt32BE(dataStart + 4);
+      bitDepth = buf.readUInt8(dataStart + 8);
+      colorType = buf.readUInt8(dataStart + 9);
+      interlace = buf.readUInt8(dataStart + 12);
+    } else if (type === "IDAT") {
+      idatChunks.push(buf.subarray(dataStart, dataEnd));
+    } else if (type === "IEND") {
+      break;
+    }
+    offset = dataEnd + 4;
+  }
+
+  if (width <= 0 || height <= 0) throw new Error("missing IHDR dimensions");
+  if (bitDepth !== 8 || interlace !== 0 || (colorType !== 2 && colorType !== 6)) {
+    throw new Error(
+      `unsupported PNG format (bitDepth=${bitDepth}, colorType=${colorType}, interlace=${interlace})`,
+    );
+  }
+  if (colorType === 2) {
+    return { width, height, colorType, minAlpha: 255 };
+  }
+
+  const bpp = 4;
+  const stride = width * bpp;
+  const inflated = inflateSync(Buffer.concat(idatChunks));
+  const expectedLength = height * (1 + stride);
+  if (inflated.length < expectedLength) {
+    throw new Error(`truncated IDAT stream (${inflated.length} < ${expectedLength})`);
+  }
+
+  let prevRow = new Uint8Array(stride);
+  let minAlpha = 255;
+
+  for (let y = 0; y < height; y += 1) {
+    const rowStart = y * (1 + stride);
+    const filter = inflated[rowStart];
+    const row = new Uint8Array(stride);
+
+    for (let x = 0; x < stride; x += 1) {
+      const raw = inflated[rowStart + 1 + x];
+      const left = x >= bpp ? row[x - bpp] : 0;
+      const up = prevRow[x];
+      const upLeft = x >= bpp ? prevRow[x - bpp] : 0;
+
+      if (filter === 0) row[x] = raw;
+      else if (filter === 1) row[x] = (raw + left) & 0xff;
+      else if (filter === 2) row[x] = (raw + up) & 0xff;
+      else if (filter === 3) row[x] = (raw + ((left + up) >> 1)) & 0xff;
+      else if (filter === 4) row[x] = (raw + paethPredictor(left, up, upLeft)) & 0xff;
+      else throw new Error(`unknown PNG scanline filter type ${filter}`);
+
+      if ((x & 3) === 3 && row[x] < minAlpha) {
+        minAlpha = row[x];
+      }
+    }
+    prevRow = row;
+  }
+
+  return { width, height, colorType, minAlpha };
 }
 
 function main() {
@@ -152,6 +253,22 @@ function main() {
         );
         if (!widths.has(192)) fail("manifest has no exactly-192px icon");
         if (!widths.has(512)) fail("manifest has no exactly-512px icon");
+
+        const hasPurposeSize = (purpose, width) =>
+          manifest.icons.some((icon) => {
+            const purposes = String(icon?.purpose ?? "any").split(/\s+/);
+            const sizes = String(icon?.sizes ?? "").split(/\s+/);
+            return purposes.includes(purpose) && sizes.includes(`${width}x${width}`);
+          });
+        if (!hasPurposeSize("any", 192) || !hasPurposeSize("any", 512)) {
+          fail("manifest must provide separate purpose:\"any\" icons for 192x192 and 512x512");
+        }
+        if (!hasPurposeSize("maskable", 192) || !hasPurposeSize("maskable", 512)) {
+          fail("manifest must provide separate purpose:\"maskable\" icons for 192x192 and 512x512");
+        }
+        if (manifest.icons.some((icon) => /any\s+maskable|maskable\s+any/i.test(String(icon?.purpose ?? "")))) {
+          fail("manifest must not combine \"any maskable\" in a single icon entry");
+        }
       }
       if (manifest.display !== "standalone" && manifest.display !== "fullscreen") {
         fail(`manifest display is "${manifest.display}", expected standalone`);
@@ -159,14 +276,64 @@ function main() {
     }
   }
 
-  // --- Worklet + assets referenced by the PWA config ------------------------
-  const worklet = path.join(DIST, "pcm-tap.worklet.js");
-  if (!existsSync(worklet)) fail("pcm-tap.worklet.js missing from dist (MicCapture needs it)");
-  else {
-    facts.workletBytes = statSync(worklet).size;
-    if (facts.workletBytes < 100) fail("pcm-tap.worklet.js is suspiciously small");
-    if (!/registerProcessor\s*\(/.test(readFileSync(worklet, "utf8"))) {
-      fail("pcm-tap.worklet.js does not call registerProcessor()");
+  // --- Cross-platform PWA & iOS icon assets --------------------------------
+  if (!/<link[^>]+rel=["']apple-touch-icon["']/i.test(indexHtml)) {
+    fail("index.html is missing rel=\"apple-touch-icon\" link for iOS Home Screen");
+  }
+  if (!/<link[^>]+rel=["']mask-icon["'][^>]*safari-pinned-tab\.svg/i.test(indexHtml)) {
+    fail("index.html is missing rel=\"mask-icon\" link to safari-pinned-tab.svg");
+  }
+  for (const svgName of ["icon.svg", "safari-pinned-tab.svg"]) {
+    if (!existsSync(path.join(DIST, svgName))) {
+      fail(`missing SVG icon asset in dist: ${svgName}`);
+    }
+  }
+  const faviconPath = path.join(DIST, "favicon.ico");
+  if (!existsSync(faviconPath)) {
+    fail("missing dist/favicon.ico");
+  } else {
+    const ico = readFileSync(faviconPath);
+    if (
+      ico.length < 22 ||
+      ico.readUInt16LE(0) !== 0 ||
+      ico.readUInt16LE(2) !== 1 ||
+      ico.readUInt16LE(4) < 2
+    ) {
+      fail("dist/favicon.ico is not a valid multi-size ICO binary");
+    }
+  }
+
+  const requiredPngSpecs = [
+    { rel: "icons/apple-touch-icon.png", size: 180, requireOpaque: true },
+    { rel: "icons/apple-touch-icon-167.png", size: 167, requireOpaque: true },
+    { rel: "icons/apple-touch-icon-152.png", size: 152, requireOpaque: true },
+    { rel: "icons/icon-maskable-192.png", size: 192, requireOpaque: true },
+    { rel: "icons/icon-maskable-512.png", size: 512, requireOpaque: true },
+    { rel: "icons/icon-192.png", size: 192, requireOpaque: false },
+    { rel: "icons/icon-512.png", size: 512, requireOpaque: false },
+    { rel: "icons/favicon-32x32.png", size: 32, requireOpaque: false },
+    { rel: "icons/favicon-16x16.png", size: 16, requireOpaque: false },
+  ];
+  facts.pngIcons = [];
+  for (const spec of requiredPngSpecs) {
+    const pngPath = path.join(DIST, spec.rel);
+    if (!existsSync(pngPath)) {
+      fail(`missing required PWA icon in dist: ${spec.rel}`);
+      continue;
+    }
+    try {
+      const meta = readPngMetadataAndOpacity(pngPath);
+      facts.pngIcons.push({ file: spec.rel, ...meta });
+      if (meta.width !== spec.size || meta.height !== spec.size) {
+        fail(`${spec.rel} dimensions are ${meta.width}x${meta.height}, expected ${spec.size}x${spec.size}`);
+      }
+      if (spec.requireOpaque && meta.minAlpha !== 255) {
+        fail(
+          `${spec.rel} has transparent/translucent pixels (minAlpha=${meta.minAlpha}); iOS/maskable icons must be 100% opaque`,
+        );
+      }
+    } catch (error) {
+      fail(`failed to inspect ${spec.rel}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
@@ -282,9 +449,6 @@ function main() {
       }
       if (!precacheUrls.some((url) => /(?:^|\/)jpeg[^/]*\.(?:mjs|wasm)$/i.test(url))) {
         fail("sw.js does not precache jpegxl/jpeg asset; offline bit-exact JPEG recompression will fail");
-      }
-      if (!precacheUrls.some((url) => /(?:^|\/)pcm-tap\.worklet\.js$/i.test(url))) {
-        fail("sw.js does not precache pcm-tap.worklet.js; offline ultrasonic receive will fail");
       }
     }
   }
@@ -444,7 +608,7 @@ function main() {
   writeFileSync(path.join(VERIFY_DIR, "artifacts.json"), `${JSON.stringify(report, null, 2)}\n`);
 
   console.log("Artifact checks");
-  console.log(`  index.html, service worker, manifest, icons, worklet, bundle budgets`);
+  console.log(`  index.html, service worker, manifest, icons, WASM codecs, bundle budgets`);
   console.log(
     `  bundles: ${bundleFiles.length} file(s), ${kib(bundleBytes)} total, largest: ${
       sizes[0] ? `${sizes[0].file} (${kib(sizes[0].bytes)})` : "none"

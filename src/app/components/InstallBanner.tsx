@@ -21,7 +21,7 @@ export function InstallBanner() {
     }
     const outcome = await promptInstall();
     if (outcome === "accepted") {
-      pushToast("已开始安装声传", "success");
+      pushToast("已开始安装光传", "success");
     } else if (outcome === "dismissed") {
       pushToast("已取消安装，可稍后再试", "info");
     } else {
@@ -40,7 +40,7 @@ export function InstallBanner() {
         <Smartphone className="h-5 w-5" aria-hidden="true" />
       </div>
       <div className="min-w-0 flex-1">
-        <p className="text-sm font-medium text-ink">安装声传，像 App 一样使用</p>
+        <p className="text-sm font-medium text-ink">安装光传，像 App 一样使用</p>
         <p className="mt-0.5 line-clamp-2 text-xs text-muted">
           {ios
             ? "在 Safari 分享菜单中选「添加到主屏幕」。"
@@ -52,7 +52,7 @@ export function InstallBanner() {
       <button
         type="button"
         onClick={() => void install()}
-        aria-label={promptReady ? "立即安装声传" : "查看安装方法"}
+        aria-label={promptReady ? "立即安装光传" : "查看安装方法"}
         className="btn-secondary shrink-0 px-3 py-2 text-xs"
       >
         <Download className="h-3.5 w-3.5" aria-hidden="true" />

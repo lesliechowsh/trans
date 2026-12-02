@@ -50,7 +50,7 @@ function HistoryRow({ item }: { item: HistoryItem }) {
             {item.kind === "text" && item.text ? item.text.slice(0, 60) : item.name}
           </p>
           <p className="mt-0.5 text-[11px] tabular text-muted">
-            {item.transport === "optical" ? "扫码" : "声音"} · {kindLabel(item.kind)} ·{" "}
+            {kindLabel(item.kind)} ·{" "}
             {formatBytes(item.size)} · {formatRelativeTime(item.createdAt)}
           </p>
         </div>

@@ -19,105 +19,6 @@
 
 export const MUTANTS = [
   /* ------------------------------------------------------------------ *
-   * Acoustic true-inaudibility & framing invariants (5)
-   * ------------------------------------------------------------------ */
-  {
-    id: "acoustic-burst-envelope-fades-silence-instead-of-burst",
-    file: "src/core/acoustic/conditioning.ts",
-    find:
-      "  for (let i = 0; i < out.length; i++) {\n" +
-      "    if (Math.abs(out[i]!) > ACTIVE_SAMPLE_EPS) {\n" +
-      "      firstActive = i;\n" +
-      "      break;\n" +
-      "    }\n" +
-      "  }",
-    replace:
-      "  firstActive = 0; // mutant: fade leading silence instead of actual burst onset",
-    tests: ["tests/unit/acoustic/conditioning.test.ts"],
-    description:
-      "applyBurstEnvelope fades index 0 instead of locating the real non-zero burst edge, leaving an audible onset click",
-  },
-  {
-    id: "acoustic-highpass-filter-bypassed",
-    file: "src/core/acoustic/conditioning.ts",
-    find:
-      "  let buf = padded;\n" +
-      "  for (const q of BUTTERWORTH_4TH_Q) {\n" +
-      "    const coeffs = designHighPassBiquad(clampedCutoff, sampleRate, q);\n" +
-      "    buf = runBiquadBackward(runBiquadForward(buf, coeffs), coeffs);\n" +
-      "  }",
-    replace: "  const buf = padded; // mutant: 4th-order Butterworth HPF bypassed",
-    tests: ["tests/unit/acoustic/conditioning.test.ts"],
-    description:
-      "applyUltrasonicHighPass skips the cascaded Butterworth filter, allowing audible sub-17.5 kHz energy through",
-  },
-  {
-    id: "acoustic-linear-ceiling-removed",
-    file: "src/core/acoustic/conditioning.ts",
-    find:
-      "    if (peak > ceiling) {\n" +
-      "      const scale = ceiling / peak;\n" +
-      "      for (let i = 0; i < out.length; i++) {\n" +
-      "        out[i] = out[i]! * scale;\n" +
-      "      }\n" +
-      "    }",
-    replace: "    if (peak > ceiling) { /* mutant: linear peak ceiling disabled */ }",
-    tests: ["tests/unit/acoustic/conditioning.test.ts"],
-    description:
-      "applyUltrasonicHighPass does not enforce the linear peak ceiling, allowing speaker clipping and audible IMD",
-  },
-  {
-    id: "acoustic-volume-cap-removed",
-    file: "src/core/acoustic/profiles.ts",
-    find: "  return Math.min(MAX_SAFE_VOLUME, Math.max(MIN_SAFE_VOLUME, Math.round(volume)));",
-    replace:
-      "  return Math.max(MIN_SAFE_VOLUME, Math.round(volume)); // mutant: MAX_SAFE_VOLUME cap removed",
-    tests: ["tests/unit/acoustic/profiles.test.ts"],
-    description:
-      "clampSafeVolume allows drive levels above MAX_SAFE_VOLUME (25), causing speaker nonlinearity",
-  },
-  {
-    id: "acoustic-frame-crc-check-bypassed",
-    file: "src/core/acoustic/framing.ts",
-    find: "  if (expectedCrc !== actualCrc) {\n    return null;\n  }",
-    replace: "  if (expectedCrc !== actualCrc) { /* mutant: acoustic frame CRC32 bypassed */ }",
-    tests: ["tests/unit/acoustic/framing.test.ts"],
-    description:
-      "decodeAcousticFrame accepts corrupted ultrasonic frames whose CRC32 does not match",
-  },
-  {
-    id: "acoustic-rx-fan-hpf-bypassed",
-    file: "src/core/acoustic/conditioning.ts",
-    find: "      out[i] = y0;",
-    replace: "      out[i] = x0; // mutant: RX 17.5 kHz fan-noise Butterworth HPF bypassed",
-    tests: ["tests/unit/acoustic/conditioning.test.ts"],
-    description:
-      "UltrasonicRxFilter passes unfiltered audio instead of high-passing out ambient fan/speech noise",
-  },
-  {
-    id: "acoustic-chunk-xor-peeling-disabled",
-    file: "src/core/acoustic/framing.ts",
-    find:
-      "    let recoveredAny = true;\n" +
-      "    while (recoveredAny && state.receivedCount < state.total) {",
-    replace:
-      "    let recoveredAny = false;\n" +
-      "    while (recoveredAny && state.receivedCount < state.total) { // mutant: XOR parity peeling disabled",
-    tests: ["tests/unit/acoustic/framing.test.ts"],
-    description:
-      "AcousticChunkAssembler skips iterative XOR parity recovery, leaving dropped chunks unrecovered",
-  },
-  {
-    id: "acoustic-ack-crc8-bypassed",
-    file: "src/core/acoustic/framing.ts",
-    find: "  if (raw[3] !== expectedCrc8) {\n    return null;\n  }",
-    replace: "  if (raw[3] !== expectedCrc8) { /* mutant: 4-byte ACK CRC8 bypassed */ }",
-    tests: ["tests/unit/acoustic/framing.test.ts"],
-    description:
-      "decodeAcousticAckFrame accepts corrupted 4-byte ACK frames whose CRC8 checksum fails",
-  },
-
-  /* ------------------------------------------------------------------ *
    * Optical Base45, SD2 framing & density invariants (4)
    * ------------------------------------------------------------------ */
   {
@@ -295,13 +196,14 @@ export const MUTANTS = [
       "unpackPayload skips end-to-end SHA-256 verification of the trailing envelope digest",
   },
   {
-    id: "pipeline-advisor-hard-cap-bypassed",
+    id: "pipeline-advisor-optical-framing-bypassed",
     file: "src/core/pipeline/advisor.ts",
-    find: "  const acousticAllowed = compressedBytes <= ACOUSTIC_HARD_CAP_BYTES;",
-    replace: "  const acousticAllowed = true; // mutant: 4096 B ultrasonic hard cap disabled",
+    find: "    compressedBytes <= preset.singleFrameMaxBytes ? \"static-qr\" : \"fountain-qr\";",
+    replace:
+      "    \"static-qr\"; // mutant: large payloads misclassified as static single-frame QR",
     tests: ["tests/unit/pipeline/advisor.test.ts"],
     description:
-      "adviseTransport allows silent ultrasound above the 4096-byte compressed hard cap",
+      "adviseTransport always reports static-qr even when payload exceeds singleFrameMaxBytes",
   },
 
   /* ------------------------------------------------------------------ *
@@ -318,14 +220,16 @@ export const MUTANTS = [
       "raster-over-message-cap silently allows lossy image sending without explicit user confirmation",
   },
   {
-    id: "decision-acoustic-cap-bypassed",
+    id: "decision-optical-framing-bypassed",
     file: "src/core/decision/rules.ts",
-    find: "      const selected: TransportKind = !acousticAllowed",
+    find:
+      "      const opticalFraming: \"static-qr\" | \"fountain-qr\" =\n" +
+      "        effectiveBytes <= preset.singleFrameMaxBytes ? \"static-qr\" : \"fountain-qr\";",
     replace:
-      "      const selected: TransportKind = false // mutant: acoustic hard cap bypassed",
+      "      const opticalFraming: \"static-qr\" | \"fountain-qr\" = \"static-qr\"; // mutant: fountain-qr cutoff disabled",
     tests: ["tests/unit/decision/engine.test.ts"],
     description:
-      "default-airgap-transport lets preferredChannel='acoustic' bypass the 512 B acoustic hard cap",
+      "default-optical-transport always selects static-qr even for multi-KB payloads requiring fountain-qr",
   },
 
   /* ------------------------------------------------------------------ *

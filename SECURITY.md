@@ -13,8 +13,7 @@ Trans is designed as a purely local, offline-first web application:
 
 ## Threat Model Reminders
 
-- **Near-field broadcast**: Acoustic ultrasound and optical QR codes are physical broadcast channels. Anyone within hearing/microphone range or line-of-sight of the display can capture the signal. Always enable passphrase encryption when sending secrets.
-- **Physical acoustic limits**: Ultrasonic hardware compatibility varies across OS DSP pipelines (for example, OS noise suppression or voice isolation). Hardware diagnostics stay strictly local.
+- **Line-of-sight optical broadcast**: Optical QR streams are visible on screen. Anyone within line-of-sight with a camera can capture the frames. Always enable passphrase encryption when sending secrets.
 
 ## Reporting a Vulnerability
 

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# SonicDrop live Vite `dev:https` browser E2E wrapper.
+# Trans (光传) live Vite `dev:https` browser E2E wrapper.
 #
 # Boots the real HTTPS Vite dev server (`HTTPS=1 vite`) on a free ephemeral
-# loopback port, drives every interactive dev-mode path through ego-browser
-# (ultrasonic send, static QR, high-entropy multi-frame RaptorQ fountain QR,
-# AES-256-GCM passphrase encryption, acoustic & optical loopbacks, receive
-# modes), and asserts zero runtime/network errors AND zero Vite dev-server log
-# errors/warnings (e.g. missing source maps, ESM/UMD errors, ENOENT).
+# loopback port, drives every interactive optical dev-mode path through
+# ego-browser (static QR, high-entropy multi-frame RaptorQ fountain QR,
+# AES-256-GCM passphrase encryption, optical loopback, receive viewfinder), and
+# asserts zero runtime/network errors AND zero Vite dev-server log errors or
+# warnings (e.g. missing source maps, ESM/UMD errors, ENOENT).
 #
 # Exit codes: 0 pass, 1 check/server-log failure, 2 environment/precondition failure.
 set -uo pipefail

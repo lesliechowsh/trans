@@ -20,8 +20,6 @@ import type {
 
 export type TransferKind = PayloadKind;
 export type AppTab = "send" | "receive";
-export type ChannelChoice = "auto" | "acoustic" | "optical";
-export type ReceiveMode = "acoustic" | "optical";
 
 export interface PreparedSendPayload {
   /** Opaque handle used by the engine registry. */
@@ -33,32 +31,11 @@ export interface PreparedSendPayload {
   readonly subkind?: TextSubkind;
 }
 
-export type AcousticTxPhase = "sending" | "waiting-ack";
-
-export interface AcousticTxProgress {
-  readonly frameIndex: number;
-  readonly frameCount: number;
-  readonly cycle: number;
-  readonly totalCycles: number | null;
-  readonly elapsedSec: number;
-  readonly estimatedSec: number;
-  readonly singleFrame: boolean;
-  readonly phase?: AcousticTxPhase;
-  readonly roundElapsedSec: number;
-  readonly roundDurationSec: number;
-}
-
 export interface OpticalTxProgress {
   readonly frameIndex: number;
   readonly frameCount: number;
   readonly cycle: number;
   readonly staticMode: boolean;
-}
-
-export interface AcousticRxProgress {
-  readonly msgId: number;
-  readonly received: number;
-  readonly required: number;
 }
 
 export interface OpticalRxProgress {
@@ -70,31 +47,6 @@ export interface OpticalRxProgress {
   readonly videoHeight: number;
 }
 
-export interface ReceiveStats {
-  readonly framesSeen: number;
-  readonly framesDecoded: number;
-  readonly framesFailed: number;
-}
-
-export type ReceiveHealthState =
-  | "off"
-  | "starting"
-  | "error"
-  | "background"
-  | "no-audio"
-  | "silent"
-  | "signal-no-frame"
-  | "decode-failing"
-  | "listening"
-  | "receiving";
-
-export interface ReceiveHealth {
-  readonly state: ReceiveHealthState;
-  readonly lastAudioAgeMs: number | null;
-  readonly lastFrameAgeMs: number | null;
-  readonly lastPacketAgeMs: number | null;
-}
-
 export interface LoopbackReport {
   readonly pass: boolean;
   readonly transport: TransportKind;
@@ -103,15 +55,7 @@ export interface LoopbackReport {
   readonly bytes: number;
   readonly durationMs: number;
   readonly sha256?: string;
-  readonly leakageDbc?: number;
   readonly detail: string;
-}
-
-export interface AcousticSendController {
-  pause(): void;
-  resume(): void;
-  stop(): void;
-  readonly paused: boolean;
 }
 
 export interface OpticalSendController {
@@ -121,10 +65,6 @@ export interface OpticalSendController {
   readonly paused: boolean;
 }
 
-export interface AcousticReceiveController {
-  stop(): Promise<void>;
-}
-
 export interface OpticalReceiveController {
   stop(): Promise<void>;
   readonly capabilities: OpticalCameraCapabilities;
@@ -132,16 +72,6 @@ export interface OpticalReceiveController {
   listCameras(): Promise<OpticalCameraDevice[]>;
   switchCamera(deviceId: string): Promise<OpticalCameraCapabilities>;
   setTorch(enabled: boolean): Promise<boolean>;
-}
-
-export interface AcousticReceiveHandlers {
-  onLevel?(level: number): void;
-  onStats?(stats: ReceiveStats): void;
-  onProgress?(progress: AcousticRxProgress): void;
-  onEnvelope?(envelopeBytes: Uint8Array, msgId: number, ackTag?: number): void;
-  onPayload?(payload: DecodedPayload, msgId: number, ackTag?: number): void;
-  onHardwareHint?(hint: string | null): void;
-  onError?(message: string): void;
 }
 
 export interface OpticalReceiveHandlers {

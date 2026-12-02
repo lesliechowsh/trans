@@ -150,6 +150,6 @@ if [[ ! -s "$SCREENSHOT" ]]; then
   exit 1
 fi
 
-echo "E2E PASS: sound + light loopback PASS, text send progress observed, screenshot: $SCREENSHOT"
+echo "E2E PASS: optical loopback PASS, text send progress observed, offline PWA verified, screenshot: $SCREENSHOT"
 EXIT_CODE=0
 exit 0

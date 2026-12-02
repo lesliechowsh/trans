@@ -296,10 +296,10 @@ function loadCorpus(customJpegPath) {
   const jpegSample = loadSampleJpeg(customJpegPath, pngPath);
 
   const shortUrl = new TextEncoder().encode(
-    "https://sonicdrop.example/share?id=9f8e7d6c5b4a&mode=offline&token=K8M2P9Q4R7",
+    "https://leslie.chow.sh/trans/?id=9f8e7d6c5b4a&mode=offline&token=K8M2P9Q4R7",
   );
   const shortSnippet = new TextEncoder().encode(
-    "声传 SonicDrop 测试：验证码 482910，会议室 B3-402，链接 https://meet.example.com/room/offline-sync-2026，请确认文档已同步并检查离线模式状态。Please verify SHA-256 checksum before saving.",
+    "光传 Trans 测试：验证码 482910，会议室 B3-402，链接 https://meet.example.com/room/offline-sync-2026，请确认文档已同步并检查离线模式状态。Please verify SHA-256 checksum before saving.",
   );
 
   const items = [
@@ -367,7 +367,6 @@ async function measureCodec(item, codec, runs = 3) {
   const ratioPct = (compBytes / rawBytes) * 100;
   const e2eOpt8s = compMs / 1000 + compBytes / 8000 + decompMs / 1000;
   const e2eOpt11s = compMs / 1000 + compBytes / 11200 + decompMs / 1000;
-  const e2eUltraS = item.short ? compMs / 1000 + compBytes / 5.68 + decompMs / 1000 : null;
 
   return {
     corpus: item.id,
@@ -381,7 +380,6 @@ async function measureCodec(item, codec, runs = 3) {
     sha256Match: verified,
     e2eOpt8s: Number(e2eOpt8s.toFixed(3)),
     e2eOpt11s: Number(e2eOpt11s.toFixed(3)),
-    e2eUltraS: e2eUltraS !== null ? Number(e2eUltraS.toFixed(2)) : null,
   };
 }
 
@@ -392,7 +390,7 @@ async function main() {
   const brotli = await brotliPromise;
   const corpus = loadCorpus(customJpegPath);
 
-  console.log("=== SonicDrop 2.0 Common-Formats Lossless Compression Benchmark ===");
+  console.log("=== Trans (光传) Common-Formats Lossless Compression Benchmark ===");
   console.log("Codecs: fflate (deflate L6/L9), brotli-wasm (Q6/Q9), jpegxl/jpeg (e3/e5 bit-exact)");
   console.log(`\n--- Corpus (${corpus.length} real-world format fixtures) ---`);
   for (const item of corpus) {
@@ -421,13 +419,13 @@ async function main() {
   for (const item of corpus) {
     console.log(`\n--- ${item.id}: ${item.label} (${item.bytes.byteLength} B) ---`);
     console.log(
-      `${"Codec".padEnd(13)} | ${"Comp B".padStart(9)} | ${"Ratio".padStart(7)} | ${"Comp ms".padStart(9)} | ${"Dec ms".padStart(8)} | ${"SHA256".padStart(6)} | ${"E2E@8K".padStart(8)} | ${"E2E@11K".padStart(8)}${item.short ? " | E2E@5.68" : ""}`,
+      `${"Codec".padEnd(13)} | ${"Comp B".padStart(9)} | ${"Ratio".padStart(7)} | ${"Comp ms".padStart(9)} | ${"Dec ms".padStart(8)} | ${"SHA256".padStart(6)} | ${"E2E@8K".padStart(8)} | ${"E2E@11K".padStart(8)}`,
     );
     for (const codec of codecs) {
       const r = await measureCodec(item, codec, 3);
       rows.push(r);
       console.log(
-        `${r.codec.padEnd(13)} | ${String(r.compBytes).padStart(9)} | ${(r.ratioPct.toFixed(1) + "%").padStart(7)} | ${r.compMs.toFixed(1).padStart(9)} | ${r.decompMs.toFixed(1).padStart(8)} | ${String(r.sha256Match).padStart(6)} | ${(r.e2eOpt8s.toFixed(2) + "s").padStart(8)} | ${(r.e2eOpt11s.toFixed(2) + "s").padStart(8)}${r.e2eUltraS !== null ? ` | ${(r.e2eUltraS.toFixed(1) + "s").padStart(8)}` : ""}`,
+        `${r.codec.padEnd(13)} | ${String(r.compBytes).padStart(9)} | ${(r.ratioPct.toFixed(1) + "%").padStart(7)} | ${r.compMs.toFixed(1).padStart(9)} | ${r.decompMs.toFixed(1).padStart(8)} | ${String(r.sha256Match).padStart(6)} | ${(r.e2eOpt8s.toFixed(2) + "s").padStart(8)} | ${(r.e2eOpt11s.toFixed(2) + "s").padStart(8)}`,
       );
     }
   }

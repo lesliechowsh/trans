@@ -3,8 +3,6 @@ import type { PayloadKind, TextSubkind } from "../core/protocol/types";
 export const MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
 export const MAX_IMAGE_SOURCE_BYTES = 25 * 1024 * 1024;
 export const WARN_MESSAGE_BYTES = 512 * 1024;
-export const ACOUSTIC_AUTO_BYTES = 120;
-export const ACOUSTIC_MAX_BYTES = 512;
 export const COMPRESS_THRESHOLD_BYTES = 80 * 1024;
 
 export function clamp(value: number, min: number, max: number): number {
@@ -170,44 +168,7 @@ export function isIosThirdPartyBrowser(): boolean {
 }
 
 const IOS_THIRD_PARTY_TIP =
-  "iPhone 上的 Chrome/第三方浏览器在局域网测试链接下可能无法开启麦克风（或相机），请改用 Safari 打开，或通过正式 HTTPS 网址访问。";
-
-export function formatMicError(error: unknown): string {
-  const name =
-    typeof error === "object" && error !== null && "name" in error
-      ? String((error as { name?: unknown }).name)
-      : "";
-  if (
-    isIosThirdPartyBrowser() &&
-    (name === "NotAllowedError" ||
-      name === "SecurityError" ||
-      name === "NotFoundError" ||
-      name === "NotReadableError" ||
-      name === "")
-  ) {
-    return IOS_THIRD_PARTY_TIP;
-  }
-  switch (name) {
-    case "NotAllowedError":
-    case "SecurityError":
-      return "未获得麦克风权限，请在浏览器设置中允许使用麦克风后重试。";
-    case "NotFoundError":
-    case "DevicesNotFoundError":
-      return "未找到麦克风，请改用扫码接收。";
-    case "NotReadableError":
-    case "TrackStartError":
-      return "麦克风正被其他应用占用，请关闭后重试。";
-    case "OverconstrainedError":
-      return "当前设备麦克风暂不支持，请改用扫码接收。";
-    default: {
-      const message =
-        typeof error === "object" && error !== null && "message" in error
-          ? String((error as { message?: unknown }).message)
-          : "";
-      return message || "无法开启麦克风，请检查权限后重试。";
-    }
-  }
-}
+  "iPhone 上的 Chrome/第三方浏览器在局域网测试链接下可能无法开启相机，请改用 Safari 打开，或通过正式 HTTPS 网址访问。";
 
 export function formatCameraError(error: unknown): string {
   const name =
@@ -230,7 +191,7 @@ export function formatCameraError(error: unknown): string {
       return "未获得相机权限，请在浏览器设置中允许访问摄像头后重试。";
     case "NotFoundError":
     case "DevicesNotFoundError":
-      return "未找到摄像头，请改用声音接收。";
+      return "未找到可用摄像头，请确认设备相机正常或连接外接摄像头。";
     case "NotReadableError":
     case "TrackStartError":
       return "摄像头正被其他应用占用，请关闭后重试。";

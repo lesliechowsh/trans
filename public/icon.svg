@@ -1,30 +1,49 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="声传 Trans">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="光传 Trans">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#0b1d33" />
+    <linearGradient id="bg-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0f2744" />
+      <stop offset="0.55" stop-color="#09182c" />
       <stop offset="1" stop-color="#07111f" />
     </linearGradient>
-    <linearGradient id="wave" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0" stop-color="#5aa9ff" />
-      <stop offset="0.55" stop-color="#3ee9d6" />
-      <stop offset="1" stop-color="#8bf8ec" />
-    </linearGradient>
-    <radialGradient id="glow" cx="0.5" cy="0.42" r="0.6">
-      <stop offset="0" stop-color="#3ee9d6" stop-opacity="0.45" />
-      <stop offset="1" stop-color="#3ee9d6" stop-opacity="0" />
+    <radialGradient id="ambient-cyan" cx="0.28" cy="0.25" r="0.68">
+      <stop offset="0" stop-color="#3ee9d6" stop-opacity="0.22" />
+      <stop offset="0.6" stop-color="#5aa9ff" stop-opacity="0.08" />
+      <stop offset="1" stop-color="#07111f" stop-opacity="0" />
     </radialGradient>
+    <radialGradient id="prism-glow" cx="0.72" cy="0.72" r="0.42">
+      <stop offset="0" stop-color="#55f0df" stop-opacity="0.34" />
+      <stop offset="1" stop-color="#5aa9ff" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="finder-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#9cfbf0" />
+      <stop offset="0.52" stop-color="#3ee9d6" />
+      <stop offset="1" stop-color="#5aa9ff" />
+    </linearGradient>
+    <linearGradient id="beam-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#3ee9d6" stop-opacity="0.35" />
+      <stop offset="1" stop-color="#8bf8ec" stop-opacity="0.95" />
+    </linearGradient>
+    <linearGradient id="star-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f2fffe" />
+      <stop offset="0.55" stop-color="#7ef6e9" />
+      <stop offset="1" stop-color="#5aa9ff" />
+    </linearGradient>
   </defs>
-  <rect width="512" height="512" rx="116" fill="url(#bg)" />
-  <rect width="512" height="512" rx="116" fill="url(#glow)" />
-  <circle cx="256" cy="256" r="152" fill="none" stroke="#3ee9d6" stroke-opacity="0.18" stroke-width="14" />
-  <circle cx="256" cy="256" r="196" fill="none" stroke="#5aa9ff" stroke-opacity="0.12" stroke-width="10" />
-  <g fill="url(#wave)">
-    <rect x="132" y="216" width="22" height="80" rx="11" />
-    <rect x="172" y="184" width="22" height="144" rx="11" />
-    <rect x="212" y="140" width="22" height="232" rx="11" />
-    <rect x="252" y="168" width="22" height="176" rx="11" />
-    <rect x="292" y="120" width="22" height="272" rx="11" />
-    <rect x="332" y="196" width="22" height="120" rx="11" />
-    <rect x="372" y="232" width="22" height="48" rx="11" />
+  <rect width="512" height="512" rx="116" fill="url(#bg-grad)" />
+  <rect width="512" height="512" rx="116" fill="url(#ambient-cyan)" />
+  <rect width="512" height="512" rx="116" fill="url(#prism-glow)" />
+  <rect x="6" y="6" width="500" height="500" rx="111" fill="none" stroke="#8bf8ec" stroke-opacity="0.16" stroke-width="3" />
+  <g>
+    <path d="M238,238 L348,348" stroke="url(#beam-grad)" stroke-width="14" stroke-linecap="round" opacity="0.72" />
+    <path d="M134,104H196A30,30 0 0 1 226,134V196A30,30 0 0 1 196,226H134A30,30 0 0 1 104,196V134A30,30 0 0 1 134,104Z M139,126A13,13 0 0 0 126,139V191A13,13 0 0 0 139,204H191A13,13 0 0 0 204,191V139A13,13 0 0 0 191,126Z" fill="url(#finder-grad)" fill-rule="evenodd" />
+    <rect x="141" y="141" width="48" height="48" rx="12" fill="#b8fdf5" />
+    <path d="M316,104H378A30,30 0 0 1 408,134V196A30,30 0 0 1 378,226H316A30,30 0 0 1 286,196V134A30,30 0 0 1 316,104Z M321,126A13,13 0 0 0 308,139V191A13,13 0 0 0 321,204H373A13,13 0 0 0 386,191V139A13,13 0 0 0 373,126Z" fill="url(#finder-grad)" fill-rule="evenodd" />
+    <rect x="323" y="141" width="48" height="48" rx="12" fill="#5aa9ff" />
+    <path d="M134,286H196A30,30 0 0 1 226,316V378A30,30 0 0 1 196,408H134A30,30 0 0 1 104,378V316A30,30 0 0 1 134,286Z M139,308A13,13 0 0 0 126,321V373A13,13 0 0 0 139,386H191A13,13 0 0 0 204,373V321A13,13 0 0 0 191,308Z" fill="url(#finder-grad)" fill-rule="evenodd" />
+    <rect x="141" y="323" width="48" height="48" rx="12" fill="#3ee9d6" />
+    <rect x="292" y="378" width="26" height="26" rx="8" fill="#5aa9ff" />
+    <rect x="378" y="292" width="26" height="26" rx="8" fill="#3ee9d6" />
+    <path d="M355,303Q362.65,347.35 407,355Q362.65,362.65 355,407Q347.35,362.65 303,355Q347.35,347.35 355,303Z" fill="url(#star-grad)" />
+    <circle cx="355" cy="355" r="11" fill="#ffffff" />
   </g>
 </svg>

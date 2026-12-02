@@ -365,12 +365,9 @@ export async function unpackPayload(
 }
 
 export {
-  ACOUSTIC_HARD_CAP_BYTES,
-  ACOUSTIC_SOFT_CAP_BYTES,
-  ACOUSTIC_SWEET_SPOT_BYTES,
-  ACOUSTIC_THROUGHPUT_BPS,
   OPTICAL_THROUGHPUT_BPS,
   adviseTransport,
+  estimateOpticalTransportEta,
 } from "./advisor";
 export {
   BundleLimitError,

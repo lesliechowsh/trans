@@ -1,22 +1,20 @@
 /**
- * SonicDrop 2.0 production preview browser E2E, driven by ego-browser.
+ * Trans (光传) production preview browser E2E, driven by ego-browser.
  *
  * This file is imported by `scripts/e2e-browser.sh` via:
  *   ego-browser nodejs <<< 'await import("file:///…/scripts/e2e-browser.mjs");'
  *
  * It verifies the REAL compiled production build:
- *   1. app loads, title/app-title, window.__sonicdrop API
+ *   1. app loads, title/app-title (`光传`), window.__sonicdrop API, zero mic UI
  *   2. zero-jargon consumer UI gate & no pre-send placeholder QR (`qr-canvas === null`)
- *   3. Settings (`advanced-diagnostics`) → acoustic loopback PASS + `leakageDbc <= -70`
- *      and optical loopback PASS
- *   4. Ultrasonic send flow (`channel-acoustic` → `btn-send` → `send-progress`/`btn-stop` → stop)
- *   5. Optical static QR + high-entropy multi-frame Fountain QR (>= 1500 B) → stop
- *   6. Receive tab mode switcher (`receive-mode-acoustic` / `receive-mode-optical`)
- *   7. Mobile viewport (`390×844`) zero horizontal overflow on Receive & Send tabs
- *   8. Clipboard paste path where permissions allow (best effort, SKIP otherwise)
- *   9. True offline PWA cold-reload via CDP Network.emulateNetworkConditions + offline optical loopback
- *  10. Zero uncaught page errors, console errors, unhandled rejections, or HTTP >= 400 resources
- *  11. Screenshot → `.verify/e2e.png` and structured E2E_RESULT output
+ *   3. Settings (`advanced-diagnostics`) → optical loopback PASS
+ *   4. Optical static QR + high-entropy multi-frame Fountain QR (>= 1500 B) → stop
+ *   5. Receive tab direct optical viewfinder (`camera-video` + `btn-light-listen`)
+ *   6. Mobile viewport (`390×844`) zero horizontal overflow on Receive & Send tabs
+ *   7. Clipboard paste path where permissions allow (best effort, SKIP otherwise)
+ *   8. True offline PWA cold-reload via CDP Network.emulateNetworkConditions + offline optical loopback
+ *   9. Zero uncaught page errors, console errors, unhandled rejections, or HTTP >= 400 resources
+ *  10. Screenshot → `.verify/e2e.png` and structured E2E_RESULT output
  */
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -32,7 +30,6 @@ const FAILURE_HTML = path.join(ROOT, ".verify", "e2e-failure.html");
 const LOOPBACK_TIMEOUT_MS = 120_000;
 const LOAD_TIMEOUT_MS = 30_000;
 const SEND_PROGRESS_TIMEOUT_MS = 25_000;
-const MAX_AUDIBLE_LEAKAGE_DBC = -70;
 const BANNED_JARGON_RE =
   /\b(kHz|dBc|Base45|RaptorQ|ZXing|WASM|AES-256-GCM|SHA-256|dBFS|SNR)\b|水滴|互调失真|发射电平|喷泉容错/i;
 
@@ -152,7 +149,7 @@ async function assertNoTechJargon(page, contextLabel) {
   );
 }
 
-async function waitForLoopbackResult(page, testId, timeout, opts = {}) {
+async function waitForLoopbackResult(page, testId, timeout) {
   try {
     await page.waitForFunction(
       (id) => {
@@ -200,16 +197,6 @@ async function waitForLoopbackResult(page, testId, timeout, opts = {}) {
     typeof report.sha256 === "string" && /^[0-9a-f]{64}$/.test(report.sha256),
     "loopback reports an invalid SHA-256",
   );
-  if (opts.requireLeakageGate) {
-    assert(
-      typeof report.leakageDbc === "number" && Number.isFinite(report.leakageDbc),
-      `acoustic loopback missing numeric leakageDbc: ${details.slice(0, 500)}`,
-    );
-    assert(
-      report.leakageDbc <= MAX_AUDIBLE_LEAKAGE_DBC,
-      `acoustic leakageDbc ${report.leakageDbc.toFixed(1)} > ${MAX_AUDIBLE_LEAKAGE_DBC} dBc`,
-    );
-  }
   return text.length > 160 ? `${text.slice(0, 160)}…` : text;
 }
 
@@ -319,17 +306,23 @@ async function run() {
       await page.waitForFunction(
         () =>
           Boolean(globalThis.__sonicdrop) &&
-          typeof globalThis.__sonicdrop.runAcousticLoopback === "function" &&
           typeof globalThis.__sonicdrop.runOpticalLoopback === "function" &&
           typeof globalThis.__sonicdrop.getState === "function",
         undefined,
         { timeout: 15_000 },
       );
-      return "window.__sonicdrop.{runAcousticLoopback,runOpticalLoopback,getState} available";
+      return "window.__sonicdrop.{runOpticalLoopback,getState} available";
     });
 
-    // 2. Hard consumer-UI gates: zero technical jargon & zero pre-send placeholder QR.
+    // 2. Hard consumer-UI gates: zero technical jargon, zero mic UI, & zero pre-send placeholder QR.
     await check("no-tech-jargon-and-no-presend-qr", async () => {
+      const hasMicUi = await page.evaluate(() =>
+        Boolean(
+          document.querySelector("[data-testid=header-mic-status]") ||
+            document.querySelector("[data-testid=receive-mode-acoustic]"),
+        ),
+      );
+      assert(!hasMicUi, "legacy acoustic/mic UI still rendered in Receive view/header");
       await assertNoTechJargon(page, "receive-tab");
       await scrollToTestId(page, "tab-send");
       await page.click("[data-testid=tab-send]", { label: "open send tab" });
@@ -342,20 +335,10 @@ async function run() {
         Boolean(document.querySelector("[data-testid=qr-canvas]")),
       );
       assert(!preSendQr, "placeholder qr-canvas rendered on Send tab before clicking btn-send");
-      return "0 banned technical terms; qr-canvas absent before sending";
+      return "0 banned technical terms; 0 mic UI; qr-canvas absent before sending";
     });
 
-    // 3. Ultrasonic loopback (pack → ggwave → <= -70 dBc check → RX → unpack + SHA-256).
-    await check("acoustic-loopback", async () => {
-      await ensureDiagnosticsOpen(page, "btn-acoustic-loopback");
-      await scrollToTestId(page, "btn-acoustic-loopback");
-      await page.click("[data-testid=btn-acoustic-loopback]", { label: "run acoustic loopback" });
-      return waitForLoopbackResult(page, "acoustic-loopback-result", LOOPBACK_TIMEOUT_MS, {
-        requireLeakageGate: true,
-      });
-    });
-
-    // 4. Optical loopback (pack → RaptorQ → SD2 Base45 → uqr → RGBA → zxing-wasm → unpack + SHA-256).
+    // 3. Optical loopback (pack → RaptorQ → SD2 Base45 → uqr → RGBA → zxing-wasm → unpack + SHA-256).
     await check("optical-loopback", async () => {
       try {
         await ensureDiagnosticsOpen(page, "btn-optical-loopback");
@@ -367,9 +350,8 @@ async function run() {
       }
     });
 
-    // 5. Ultrasonic send flow: test default auto-mode consistency (60 B URL displays「声音发送」
-    //    and MUST launch Sound rather than generating a QR code) + explicit acoustic stop cleanly.
-    await check("ultrasonic-send-progress", async () => {
+    // 4. Optical static QR + high-entropy multi-frame Fountain QR (>= 1500 B incompressible).
+    await check("optical-static-and-fountain-qr", async () => {
       await page.waitForSelector("[data-testid=tab-send]", { timeout: 10_000, state: "visible" });
       await scrollToTestId(page, "tab-send");
       await page.click("[data-testid=tab-send]", { label: "open send tab" });
@@ -377,59 +359,8 @@ async function run() {
         timeout: 10_000,
         state: "visible",
       });
-      await page.fill(
-        "[data-testid=send-textarea]",
-        "https://sonicdrop.local/auto-sound-check?token=1234567890",
-      );
+      await page.fill("[data-testid=send-textarea]", "https://leslie.chow.sh/trans/?prod=static");
       await page.waitForTimeout(100);
-      const btnText = await readTestId(page, "btn-send");
-      assert(
-        btnText.includes("声音发送"),
-        `expected default auto-mode btn-send to show 声音发送 for 60 B URL, got: "${btnText}"`,
-      );
-      await scrollToTestId(page, "btn-send");
-      await page.click("[data-testid=btn-send]", { label: "start auto ultrasonic send" });
-
-      await page.waitForFunction(
-        () => {
-          const stop = document.querySelector("[data-testid=btn-stop]");
-          const progress = document.querySelector("[data-testid=send-progress]")?.textContent ?? "";
-          return (
-            Boolean(stop && !stop.disabled && stop.getClientRects().length > 0) &&
-            progress.trim().length > 0
-          );
-        },
-        undefined,
-        { timeout: SEND_PROGRESS_TIMEOUT_MS },
-      );
-
-      const qrAppeared = await page.evaluate(() =>
-        Boolean(document.querySelector("[data-testid=qr-canvas]")),
-      );
-      assert(!qrAppeared, "clicking 声音发送 unexpectedly rendered a QR code");
-      const previewText = await page.evaluate(() => {
-        const el = document.querySelector("[data-testid=sending-preview]");
-        return el && el.getClientRects().length > 0 ? el.textContent?.trim() ?? "" : "";
-      });
-      assert(
-        previewText.includes("auto-sound-check"),
-        `sending-preview missing active ultrasonic text: "${previewText}"`,
-      );
-      await assertNoTechJargon(page, "send-tab-acoustic-active");
-      await stopActiveSend(page);
-      return "auto 60 B URL started ultrasonic send (no QR, no audible preflight) and stopped cleanly";
-    });
-
-    // 6. Optical static QR + high-entropy multi-frame Fountain QR (>= 1500 B incompressible).
-    await check("optical-static-and-fountain-qr", async () => {
-      await page.fill("[data-testid=send-textarea]", "https://sonicdrop.local/prod-static");
-      await scrollToTestId(page, "channel-optical");
-      await page.click("[data-testid=channel-optical]", { label: "select optical channel" });
-      await page.waitForTimeout(100);
-      const preSendOpticalQr = await page.evaluate(() =>
-        Boolean(document.querySelector("[data-testid=qr-canvas]")),
-      );
-      assert(!preSendOpticalQr, "placeholder qr-canvas rendered after selecting channel-optical");
       await assertNoTechJargon(page, "send-tab-optical-idle");
       await scrollToTestId(page, "btn-send");
       await page.click("[data-testid=btn-send]", { label: "start static optical send" });
@@ -454,7 +385,7 @@ async function run() {
         return el && el.getClientRects().length > 0 ? el.textContent?.trim() ?? "" : "";
       });
       assert(
-        staticPreview.includes("prod-static"),
+        staticPreview.includes("prod=static"),
         `sending-preview missing active static QR text: "${staticPreview}"`,
       );
       await assertNoTechJargon(page, "send-tab-optical-static");
@@ -496,26 +427,21 @@ async function run() {
       return `static QR + multi-frame fountain QR verified (${fountainProgress})`;
     });
 
-    // 7. Receive tab mode switcher (acoustic & optical receive tabs present, zero jargon).
-    await check("receive-modes", async () => {
+    // 5. Receive tab direct optical viewfinder (zero jargon).
+    await check("receive-viewfinder", async () => {
       await page.waitForSelector("[data-testid=tab-receive]", { timeout: 10_000, state: "visible" });
       await scrollToTestId(page, "tab-receive");
       await page.click("[data-testid=tab-receive]", { label: "open receive tab" });
-      await page.waitForSelector("[data-testid=receive-mode-acoustic]", {
+      await page.waitForSelector("[data-testid=camera-video]", {
+        timeout: 10_000,
+        state: "attached",
+      });
+      await page.waitForSelector("[data-testid=btn-light-listen]", {
         timeout: 10_000,
         state: "visible",
       });
-      await page.waitForSelector("[data-testid=receive-mode-optical]", {
-        timeout: 10_000,
-        state: "visible",
-      });
-      await page.click("[data-testid=receive-mode-optical]", { label: "switch to optical receive" });
       await assertNoTechJargon(page, "receive-tab-optical");
-      await page.click("[data-testid=receive-mode-acoustic]", {
-        label: "switch back to acoustic receive",
-      });
-      await assertNoTechJargon(page, "receive-tab-acoustic");
-      return "receive-mode-acoustic and receive-mode-optical verified";
+      return "optical viewfinder ready on receive tab";
     });
 
     // 8. Mobile viewport (390×844): zero horizontal overflow, tight header-to-banner spacing,
@@ -715,10 +641,6 @@ async function run() {
       assert(
         cachedUrls.some((url) => /\/jpeg[^/]*\.(?:mjs|wasm)/i.test(url)),
         `Cache Storage missing jpegxl/jpeg asset (entries=${cachedUrls.length})`,
-      );
-      assert(
-        cachedUrls.some((url) => /pcm-tap\.worklet\.js/i.test(url)),
-        `Cache Storage missing pcm-tap.worklet.js (entries=${cachedUrls.length})`,
       );
 
       await page.cdp("Network.enable");

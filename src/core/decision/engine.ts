@@ -1,9 +1,9 @@
 /**
- * Unified, extensible, immutable core decision engine for SonicDrop.
+ * Unified, extensible, immutable core decision engine for Trans (光传).
  *
  * Orchestrates format classification, lossless compression planning,
- * lossless-by-default / explicit-lossy policy enforcement, and air-gap
- * transport selection from a single deterministic source of truth.
+ * lossless-by-default / explicit-lossy policy enforcement, and adaptive
+ * optical QR transport planning from a single deterministic source of truth.
  */
 
 import { classifyFormat, type FormatDescriptor, type FormatInput } from "./formats";
@@ -146,7 +146,6 @@ export class DecisionEngine {
       rawBytes: normalizeRawBytes(input.rawBytes),
       encrypted: Boolean(input.encrypted),
       compress: input.compress !== false,
-      preferredChannel: input.preferredChannel ?? "auto",
     };
   }
 
@@ -162,7 +161,7 @@ export class DecisionEngine {
     return evaluateFirst(this.sortedLossyRules, ctx, "lossy policy");
   }
 
-  /** Decide acoustic vs optical channel, framing mode, optical density, and ETA. */
+  /** Decide optical framing mode (`static-qr` vs `fountain-qr`), adaptive density, and ETA. */
   decideTransport(input: DecisionInput): TransportPlan {
     const ctx = this.buildContext(input);
     return evaluateFirst(this.sortedTransportRules, ctx, "transport");

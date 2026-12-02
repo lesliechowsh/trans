@@ -1,6 +1,6 @@
 /**
- * Shared contract types for SonicDrop core (`pipeline`, `fountain`, `acoustic`,
- * `optical`) and UI (`app`).
+ * Shared contract types for Trans core (`pipeline`, `fountain`, `optical`)
+ * and UI (`app`).
  *
  * Pure TypeScript types — zero runtime code, zero DOM dependencies, zero `any`.
  */
@@ -16,10 +16,9 @@ export type TextSubkind = "url" | "otp" | "code" | "json" | "text";
 export interface TransportAdvice {
   recommended: TransportKind;
   reason: string;
-  acousticEtaSec: Record<AcousticProfileId, number>;
+  opticalDensity: OpticalDensityId;
+  opticalFraming: "static-qr" | "fountain-qr";
   opticalEtaSec: Record<OpticalDensityId, number>;
-  acousticAllowed: boolean;
-  acousticHardCapBytes: number;
 }
 
 export type CompressionCodec = "none" | "deflate" | "brotli" | "jxl-jpeg";
@@ -50,13 +49,7 @@ export interface DecodedPayload {
   files?: DecodedFileEntry[];
 }
 
-export type TransportKind = "acoustic" | "optical";
-
-export type AcousticProfileId =
-  | "ultra-silent"
-  | "high-silent"
-  | "fast-silent"
-  | "robust-silent";
+export type TransportKind = "optical";
 
 export type OpticalDensityId = "robust" | "balanced" | "turbo";
 
@@ -75,7 +68,6 @@ export interface TransferProgress {
   totalBytes: number;
   bytesPerSec: number;
   fps?: number;
-  snrDb?: number;
   etaSec?: number;
   phase: TransferPhase;
 }

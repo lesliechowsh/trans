@@ -3,18 +3,14 @@ import { capHistory, clearHistoryDb, loadHistory, saveHistory } from "./history"
 import type {
   AppSettings,
   AppTab,
-  ChannelChoice,
   HistoryItem,
   LoopbackReport,
   ReceivedItem,
-  ReceiveHealth,
-  ReceiveMode,
-  ReceiveStats,
   Toast,
   ToastTone,
   TransportKind,
 } from "./types";
-import { clamp, randomId } from "./util";
+import { randomId } from "./util";
 
 const SETTINGS_KEY = "sonicdrop:settings:v4";
 const INSTALL_KEY = "sonicdrop:install-dismissed:v1";
@@ -70,8 +66,6 @@ function readInstallDismissed(): boolean {
 
 export interface AppState {
   tab: AppTab;
-  sendChannel: ChannelChoice;
-  receiveMode: ReceiveMode;
   draftText: string;
 
   settings: AppSettings;
@@ -82,27 +76,13 @@ export interface AppState {
   history: HistoryItem[];
   historyLoaded: boolean;
 
-  listening: boolean;
-  receiveStarting: boolean;
-  receiveError: string | null;
-  micHint: string | null;
-  level: number;
-  receiveStats: ReceiveStats;
-  receiveHealth: ReceiveHealth;
-  lastAudioAt: number;
-  lastLoudAt: number;
-  lastFrameAt: number;
-  lastPacketAt: number;
-
-  loopback: { acoustic?: LoopbackReport; optical?: LoopbackReport };
-  loopbackRunning: { acoustic: boolean; optical: boolean };
+  loopback: { optical?: LoopbackReport };
+  loopbackRunning: { optical: boolean };
 
   installDismissed: boolean;
   installPromptReady: boolean;
 
   setTab(tab: AppTab): void;
-  setSendChannel(channel: ChannelChoice): void;
-  setReceiveMode(mode: ReceiveMode): void;
   setDraftText(text: string): void;
   setSettingsOpen(open: boolean): void;
   updateSetting<K extends keyof AppSettings>(key: K, value: AppSettings[K]): void;
@@ -113,18 +93,6 @@ export interface AppState {
   addIncoming(item: ReceivedItem): void;
   patchIncoming(id: string, patch: Partial<ReceivedItem>): void;
   resetIncoming(): void;
-
-  setListening(listening: boolean): void;
-  setReceiveStarting(starting: boolean): void;
-  setReceiveError(error: string | null): void;
-  setMicHint(hint: string | null): void;
-  setLevel(level: number): void;
-  setReceiveStats(stats: ReceiveStats): void;
-  setReceiveHealth(health: ReceiveHealth): void;
-  noteReceiveAudio(level: number, now?: number): void;
-  noteReceiveFrame(framesSeen: number, framesDecoded: number, now?: number): void;
-  noteReceivePacket(now?: number): void;
-  resetReceiveTelemetry(): void;
 
   setLoopback(transport: TransportKind, report: LoopbackReport): void;
   setLoopbackRunning(transport: TransportKind, running: boolean): void;
@@ -139,8 +107,6 @@ export interface AppState {
 
 export const useAppStore = create<AppState>()((set, get) => ({
   tab: "receive",
-  sendChannel: "auto",
-  receiveMode: "acoustic",
   draftText: "",
 
   settings: readInitialSettings(),
@@ -151,32 +117,13 @@ export const useAppStore = create<AppState>()((set, get) => ({
   history: [],
   historyLoaded: false,
 
-  listening: false,
-  receiveStarting: false,
-  receiveError: null,
-  micHint: null,
-  level: 0,
-  receiveStats: { framesSeen: 0, framesDecoded: 0, framesFailed: 0 },
-  receiveHealth: {
-    state: "off",
-    lastAudioAgeMs: null,
-    lastFrameAgeMs: null,
-    lastPacketAgeMs: null,
-  },
-  lastAudioAt: 0,
-  lastLoudAt: 0,
-  lastFrameAt: 0,
-  lastPacketAt: 0,
-
   loopback: {},
-  loopbackRunning: { acoustic: false, optical: false },
+  loopbackRunning: { optical: false },
 
   installDismissed: readInstallDismissed(),
   installPromptReady: false,
 
   setTab: (tab) => set({ tab }),
-  setSendChannel: (sendChannel) => set({ sendChannel }),
-  setReceiveMode: (receiveMode) => set({ receiveMode }),
   setDraftText: (draftText) => set({ draftText }),
   setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
 
@@ -216,44 +163,6 @@ export const useAppStore = create<AppState>()((set, get) => ({
   },
 
   resetIncoming: () => set({ incoming: [] }),
-
-  setListening: (listening) => set({ listening }),
-  setReceiveStarting: (receiveStarting) => set({ receiveStarting }),
-  setReceiveError: (receiveError) => set({ receiveError }),
-  setMicHint: (micHint) => set({ micHint }),
-  setLevel: (level) => set({ level: clamp(level, 0, 1) }),
-  setReceiveStats: (receiveStats) => set({ receiveStats }),
-  setReceiveHealth: (receiveHealth) => set({ receiveHealth }),
-
-  noteReceiveAudio: (level, now = Date.now()) =>
-    set((state) => ({
-      lastAudioAt: now,
-      lastLoudAt: level >= 0.02 ? now : state.lastLoudAt,
-    })),
-
-  noteReceiveFrame: (framesSeen, framesDecoded, now = Date.now()) =>
-    set((state) => ({
-      lastFrameAt: framesSeen > state.receiveStats.framesSeen ? now : state.lastFrameAt,
-      lastPacketAt:
-        framesDecoded > state.receiveStats.framesDecoded ? now : state.lastPacketAt,
-    })),
-
-  noteReceivePacket: (now = Date.now()) => set({ lastFrameAt: now, lastPacketAt: now }),
-
-  resetReceiveTelemetry: () =>
-    set({
-      micHint: null,
-      receiveHealth: {
-        state: "off",
-        lastAudioAgeMs: null,
-        lastFrameAgeMs: null,
-        lastPacketAgeMs: null,
-      },
-      lastAudioAt: 0,
-      lastLoudAt: 0,
-      lastFrameAt: 0,
-      lastPacketAt: 0,
-    }),
 
   setLoopback: (transport, report) =>
     set((state) => ({

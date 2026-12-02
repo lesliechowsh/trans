@@ -176,7 +176,7 @@ function IncomingCard({ item }: { item: ReceivedItem }) {
               ) : null}
             </div>
             <p className="mt-0.5 text-[11px] tabular text-muted">
-              {item.transport === "acoustic" ? "声音" : "扫码"} · {kindLabel(item.kind)}
+              {kindLabel(item.kind)}
               {item.size > 0 ? ` · ${formatBytes(item.size)}` : ""}
               {item.encrypted ? " · 已加密" : ""}
             </p>
@@ -216,7 +216,7 @@ function IncomingCard({ item }: { item: ReceivedItem }) {
             value={item.total > 0 ? item.received : 0}
             max={item.total > 0 ? item.total : 1}
             label="接收进度"
-            tone={item.transport === "optical" ? "beacon" : "sonic"}
+            tone="beacon"
           />
         </div>
       ) : null}

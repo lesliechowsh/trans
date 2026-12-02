@@ -4,7 +4,6 @@ import {
   Download,
   Loader2,
   QrCode,
-  Radio,
   Trash2,
   X,
   XCircle,
@@ -99,13 +98,6 @@ export function SettingsSheet() {
   if (!open) return null;
 
   const ios = isIosDevice();
-
-  const triggerAcousticLoopback = async () => {
-    if (loopbackRunning.acoustic) return;
-    setLoopbackRunning("acoustic", true);
-    const report = await engine.runAcousticLoopback();
-    setLoopback("acoustic", report);
-  };
 
   const triggerOpticalLoopback = async () => {
     if (loopbackRunning.optical) return;
@@ -254,42 +246,22 @@ export function SettingsSheet() {
             设备诊断
           </summary>
 
-          <div className="mt-3 space-y-3">
-            <div>
-              <button
-                type="button"
-                data-testid="btn-acoustic-loopback"
-                onClick={() => void triggerAcousticLoopback()}
-                disabled={loopbackRunning.acoustic}
-                className="btn-secondary w-full py-2 text-xs"
-              >
-                <Radio className="h-3.5 w-3.5 text-sonic" aria-hidden="true" />
-                声音通道自检
-              </button>
-              <LoopbackBadge
-                report={loopback.acoustic}
-                running={loopbackRunning.acoustic}
-                testId="acoustic-loopback-result"
-              />
-            </div>
-
-            <div>
-              <button
-                type="button"
-                data-testid="btn-optical-loopback"
-                onClick={() => void triggerOpticalLoopback()}
-                disabled={loopbackRunning.optical}
-                className="btn-secondary w-full py-2 text-xs"
-              >
-                <QrCode className="h-3.5 w-3.5 text-beacon" aria-hidden="true" />
-                扫码通道自检
-              </button>
-              <LoopbackBadge
-                report={loopback.optical}
-                running={loopbackRunning.optical}
-                testId="optical-loopback-result"
-              />
-            </div>
+          <div className="mt-3">
+            <button
+              type="button"
+              data-testid="btn-optical-loopback"
+              onClick={() => void triggerOpticalLoopback()}
+              disabled={loopbackRunning.optical}
+              className="btn-secondary w-full py-2 text-xs"
+            >
+              <QrCode className="h-3.5 w-3.5 text-beacon" aria-hidden="true" />
+              扫码通道自检
+            </button>
+            <LoopbackBadge
+              report={loopback.optical}
+              running={loopbackRunning.optical}
+              testId="optical-loopback-result"
+            />
           </div>
         </details>
       </div>

@@ -6,25 +6,21 @@ import userEvent from "@testing-library/user-event";
 vi.mock("../../../src/app/engine", async () => (await import("./engine-mock")).engineMock);
 
 import App from "../../../src/app/App";
-import { resetAcousticReceiveForTests } from "../../../src/app/receive-service";
 import { useAppStore } from "../../../src/app/store";
 import { engineMock, installClipboardMock, resetEngineMock } from "./engine-mock";
 
-beforeEach(async () => {
-  await resetAcousticReceiveForTests();
+beforeEach(() => {
   resetEngineMock();
   installClipboardMock();
   useAppStore.setState(useAppStore.getInitialState(), true);
 });
 
-describe("optical mode in minimalist 2-tab UI", () => {
+describe("optical flow in minimalist 2-tab UI", () => {
   it("hides QR canvas until send is triggered, then displays active QR & progress", async () => {
     const user = userEvent.setup();
     render(<App />);
 
     await user.click(screen.getByTestId("tab-send"));
-    await user.click(screen.getByTestId("channel-optical"));
-
     expect(screen.queryByTestId("qr-canvas")).toBeNull();
 
     await user.type(screen.getByTestId("send-textarea"), "optical transfer message");
@@ -52,11 +48,9 @@ describe("optical mode in minimalist 2-tab UI", () => {
     expect(engineMock.runOpticalLoopback).toHaveBeenCalledTimes(1);
   });
 
-  it("shows the camera viewfinder and starts optical scanning on receive tab", async () => {
+  it("shows the camera viewfinder directly and starts optical scanning on receive tab", async () => {
     const user = userEvent.setup();
     render(<App />);
-
-    await user.click(screen.getByTestId("receive-mode-optical"));
 
     const video = await screen.findByTestId("camera-video");
     expect(video).toBeInTheDocument();
@@ -152,7 +146,8 @@ describe("optical mode in minimalist 2-tab UI", () => {
     await user.click(screen.getByTestId("tab-send"));
 
     const imgInput = container.querySelector('input[accept="image/*"]') as HTMLInputElement;
-    const svgText = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>';
+    const svgText =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>';
     const svgBytes = new TextEncoder().encode(svgText);
     const svgFile = new File([svgBytes], "logo.svg", { type: "image/svg+xml" });
     svgFile.arrayBuffer = vi.fn(async () => svgBytes.buffer);

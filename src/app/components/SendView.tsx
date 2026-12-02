@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
-  ArrowRightLeft,
-  CheckCircle2,
   ClipboardPaste,
   FilePlus2,
   FolderArchive,
@@ -14,7 +12,6 @@ import {
   Pause,
   Play,
   QrCode,
-  Radio,
   Square,
   UploadCloud,
   X,
@@ -23,19 +20,12 @@ import clsx from "clsx";
 import { defaultDecisionEngine } from "../../core/decision";
 import type { BundleFileInput } from "../../core/pipeline";
 import * as engine from "../engine";
-import {
-  pauseAcousticReceiveForPlayback,
-  resumeAcousticReceiveAfterPlayback,
-} from "../receive-service";
 import { useAppStore } from "../store";
 import type {
-  AcousticSendController,
-  AcousticTxProgress,
   OpticalSendController,
   OpticalTxProgress,
   PreparedSendPayload,
   TextSubkind,
-  TransportKind,
 } from "../types";
 import { useObjectUrl } from "../useObjectUrl";
 import {
@@ -168,13 +158,7 @@ function SendingPreview({ text, subkind, binary, encrypted, bytes }: SendingPrev
   );
 }
 
-const WAVE_BAR_DELAYS = [
-  0, 0.12, 0.24, 0.08, 0.36, 0.18, 0.44, 0.04, 0.28, 0.16, 0.4, 0.22, 0.1, 0.32, 0.06, 0.26,
-];
-
 export function SendView() {
-  const sendChannel = useAppStore((state) => state.sendChannel);
-  const setSendChannel = useAppStore((state) => state.setSendChannel);
   const draftText = useAppStore((state) => state.draftText);
   const setDraftText = useAppStore((state) => state.setDraftText);
   const settings = useAppStore((state) => state.settings);
@@ -192,16 +176,13 @@ export function SendView() {
   }, [prepared]);
 
   const [preparing, setPreparing] = useState(false);
-  const [activeTransport, setActiveTransport] = useState<TransportKind | null>(null);
-  const [acknowledged, setAcknowledged] = useState(false);
+  const [sendingActive, setSendingActive] = useState(false);
   const [paused, setPaused] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const [acousticProgress, setAcousticProgress] = useState<AcousticTxProgress | null>(null);
   const [opticalProgress, setOpticalProgress] = useState<OpticalTxProgress | null>(null);
   const [fullscreenQr, setFullscreenQr] = useState(false);
 
-  const acousticCtrlRef = useRef<AcousticSendController | null>(null);
   const opticalCtrlRef = useRef<OpticalSendController | null>(null);
   const qrCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -229,59 +210,37 @@ export function SendView() {
         mime: binaryDraft?.mime,
         bytes: binaryDraft?.data?.subarray(0, 64),
         encrypted: isEncrypted,
-        preferredChannel: sendChannel,
         viewportWidthPx: typeof window !== "undefined" ? window.innerWidth : undefined,
         autoCompressLossy: settings.autoCompress,
         userImageMode: binaryDraft?.imageMode,
         lossyConfirmed: binaryDraft?.lossyConfirmed,
       }),
-    [binaryDraft, textBytes, isEncrypted, sendChannel, settings.autoCompress],
+    [binaryDraft, textBytes, isEncrypted, settings.autoCompress],
   );
 
-  const acousticTooLarge = !composerDecision.transport.acousticAllowed;
-  const selectedTransport: TransportKind = activeTransport ?? composerDecision.transport.selected;
   const needsLossyConfirm = binaryDraft !== null && !composerDecision.lossy.allowSend;
 
   const stopActive = useCallback(() => {
-    const hadAcoustic = acousticCtrlRef.current !== null;
-    try {
-      acousticCtrlRef.current?.stop();
-    } catch {
-      /* ignore */
-    }
     try {
       opticalCtrlRef.current?.stop();
     } catch {
       /* ignore */
     }
-    acousticCtrlRef.current = null;
     opticalCtrlRef.current = null;
     pendingOpticalRef.current = null;
-    setActiveTransport(null);
-    setAcknowledged(false);
+    setSendingActive(false);
     setPaused(false);
     setFullscreenQr(false);
-    if (hadAcoustic) {
-      resumeAcousticReceiveAfterPlayback();
-    }
   }, []);
 
   useEffect(() => {
     return () => {
-      const hadAcoustic = acousticCtrlRef.current !== null;
-      try {
-        acousticCtrlRef.current?.stop();
-      } catch {
-        /* ignore */
-      }
       try {
         opticalCtrlRef.current?.stop();
       } catch {
         /* ignore */
       }
-      acousticCtrlRef.current = null;
       opticalCtrlRef.current = null;
-      if (hadAcoustic) resumeAcousticReceiveAfterPlayback();
       engine.forgetPayload(preparedRef.current);
     };
   }, []);
@@ -291,31 +250,29 @@ export function SendView() {
       const canvas = qrCanvasRef.current;
       if (!canvas) {
         pendingOpticalRef.current = payload;
-        setAcknowledged(false);
-        setActiveTransport("optical");
+        setSendingActive(true);
         return;
       }
       pendingOpticalRef.current = null;
       setError(null);
-      setAcknowledged(false);
       setOpticalProgress(null);
       try {
         const ctrl = await engine.startOpticalSend(canvas, payload, {
           onProgress: (p) => setOpticalProgress(p),
           onError: (msg) => {
             setError(msg);
-            setActiveTransport(null);
+            setSendingActive(false);
             opticalCtrlRef.current = null;
             pushToast(msg, "error");
           },
         });
         opticalCtrlRef.current = ctrl;
-        setActiveTransport("optical");
+        setSendingActive(true);
         setPaused(false);
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
         setError(msg);
-        setActiveTransport(null);
+        setSendingActive(false);
         pushToast(msg, "error");
       }
     },
@@ -325,57 +282,10 @@ export function SendView() {
   // Fulfill optical launch as soon as active sending canvas mounts
   useEffect(() => {
     const pending = pendingOpticalRef.current;
-    if (!pending || activeTransport !== "optical" || !qrCanvasRef.current) return;
+    if (!pending || !sendingActive || !qrCanvasRef.current) return;
     pendingOpticalRef.current = null;
     void launchOptical(pending);
-  }, [activeTransport, launchOptical]);
-
-  const launchAcoustic = useCallback(
-    async (payload: PreparedSendPayload) => {
-      setError(null);
-      setAcknowledged(false);
-      setAcousticProgress(null);
-      pauseAcousticReceiveForPlayback();
-      try {
-        const ctrl = await engine.startAcousticSend(payload, {
-          onProgress: (p) => setAcousticProgress(p),
-          onAcknowledged: () => {
-            acousticCtrlRef.current = null;
-            setActiveTransport(null);
-            setPaused(false);
-            setAcknowledged(true);
-            resumeAcousticReceiveAfterPlayback();
-            pushToast("对方已收到", "success");
-          },
-          onEnded: () => {
-            acousticCtrlRef.current = null;
-            setActiveTransport(null);
-            setPaused(false);
-            resumeAcousticReceiveAfterPlayback();
-            pushToast("本轮发送已结束", "info");
-          },
-          onError: (msg) => {
-            acousticCtrlRef.current = null;
-            setActiveTransport(null);
-            setPaused(false);
-            resumeAcousticReceiveAfterPlayback();
-            setError(msg);
-            pushToast(msg, "error");
-          },
-        });
-        acousticCtrlRef.current = ctrl;
-        setActiveTransport("acoustic");
-        setPaused(false);
-      } catch (err: unknown) {
-        resumeAcousticReceiveAfterPlayback();
-        const msg = err instanceof Error ? err.message : String(err);
-        setError(msg);
-        setActiveTransport(null);
-        pushToast(msg, "error");
-      }
-    },
-    [pushToast],
-  );
+  }, [sendingActive, launchOptical]);
 
   const ingestFiles = useCallback(
     async (fileList: FileList | File[]) => {
@@ -538,7 +448,6 @@ export function SendView() {
       const text = clipboard.getData("text/plain");
       if (text) {
         event.preventDefault();
-        setAcknowledged(false);
         setBinaryDraft(null);
         setDraftText(text);
         pushToast("已从剪贴板粘贴", "success");
@@ -562,7 +471,6 @@ export function SendView() {
         return;
       }
 
-      engine.primeAudio();
       stopActive();
       setPreparing(true);
       setError(null);
@@ -604,7 +512,6 @@ export function SendView() {
             throw new Error("未找到待发送的内容");
           }
         } else {
-          // Omit default filename for plain text so compact acoustic fast-path applies cleanly.
           nextPrepared = await engine.preparePayload(
             { kind: "text", text: effectiveText },
             packOpts,
@@ -615,27 +522,7 @@ export function SendView() {
           engine.forgetPayload(prepared);
         }
         setPrepared(nextPrepared);
-
-        const postPackTransport = defaultDecisionEngine.decideTransport({
-          kind: nextPrepared.metadata.kind,
-          rawBytes: nextPrepared.metadata.originalBytes,
-          wireBytes: nextPrepared.metadata.compressedBytes,
-          name: nextPrepared.metadata.name,
-          mime: nextPrepared.metadata.mime,
-          encrypted: nextPrepared.metadata.encrypted,
-          preferredChannel: sendChannel,
-          viewportWidthPx: typeof window !== "undefined" ? window.innerWidth : undefined,
-        });
-
-        if (sendChannel === "acoustic" && !postPackTransport.acousticAllowed) {
-          pushToast("内容较大，已自动使用扫码传", "info");
-          setSendChannel("optical");
-          await launchOptical(nextPrepared);
-        } else if (postPackTransport.selected === "acoustic") {
-          await launchAcoustic(nextPrepared);
-        } else {
-          await launchOptical(nextPrepared);
-        }
+        await launchOptical(nextPrepared);
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
         setError(msg);
@@ -649,32 +536,18 @@ export function SendView() {
       composerDecision.lossy.allowSend,
       draftText,
       encryptOpen,
-      launchAcoustic,
       launchOptical,
       passphrase,
       prepared,
       pushToast,
-      sendChannel,
-      setSendChannel,
       stopActive,
     ],
   );
 
-  const switchActiveToOptical = async () => {
-    const current = preparedRef.current;
-    stopActive();
-    setSendChannel("optical");
-    if (current) {
-      await launchOptical(current);
-    }
-  };
-
   const pasteClipboard = async (sendImmediately = false) => {
-    if (sendImmediately) engine.primeAudio();
     try {
       const clipText = await navigator.clipboard?.readText?.();
       if (clipText) {
-        setAcknowledged(false);
         setBinaryDraft(null);
         setDraftText(clipText);
         pushToast("已粘贴剪贴板文字", "success");
@@ -706,7 +579,7 @@ export function SendView() {
   };
 
   const togglePause = () => {
-    if (activeTransport === "optical" && opticalCtrlRef.current) {
+    if (sendingActive && opticalCtrlRef.current) {
       if (paused) {
         opticalCtrlRef.current.resume();
         setPaused(false);
@@ -715,15 +588,6 @@ export function SendView() {
         setPaused(true);
       }
     }
-  };
-
-  const handleChannelPick = (choice: TransportKind) => {
-    if (choice === "acoustic" && acousticTooLarge) {
-      pushToast("内容较大，已自动使用扫码传", "info");
-      setSendChannel("optical");
-      return;
-    }
-    setSendChannel(choice);
   };
 
   const handleImageModePick = (mode: "fast" | "original") => {
@@ -740,7 +604,8 @@ export function SendView() {
         mime: target.mime,
         size: target.size,
         data: target.data,
-        compressedImage: mode === "fast" && prev.originalSize !== undefined && target.size < prev.originalSize,
+        compressedImage:
+          mode === "fast" && prev.originalSize !== undefined && target.size < prev.originalSize,
       };
     });
     if (prepared) {
@@ -772,10 +637,8 @@ export function SendView() {
 
   const clearDraft = () => {
     stopActive();
-    setAcknowledged(false);
     setDraftText("");
     setBinaryDraft(null);
-    setSendChannel("auto");
     if (prepared) {
       engine.forgetPayload(prepared);
       setPrepared(null);
@@ -787,12 +650,9 @@ export function SendView() {
   const previewSubkind = textSubkind ?? prepared?.subkind ?? null;
   const previewBytes =
     binaryDraft?.size ??
-    (previewText ? new TextEncoder().encode(previewText).byteLength : prepared?.metadata.originalBytes ?? 0);
-
-  const acousticRoundNumber = (acousticProgress?.cycle ?? 0) + 1;
-  const waitingForAck = acousticProgress?.phase === "waiting-ack";
-  const roundDuration = Math.max(acousticProgress?.roundDurationSec ?? acousticProgress?.estimatedSec ?? 1, 0.5);
-  const roundElapsed = acousticProgress?.roundElapsedSec ?? acousticProgress?.elapsedSec ?? 0;
+    (previewText
+      ? new TextEncoder().encode(previewText).byteLength
+      : (prepared?.metadata.originalBytes ?? 0));
 
   return (
     <div
@@ -824,38 +684,7 @@ export function SendView() {
         </div>
       ) : null}
 
-      {/* STATE C: Confirmed Delivered via Silent ACK */}
-      {activeTransport === null && acknowledged ? (
-        <section
-          data-testid="send-acknowledged"
-          className="glass flex flex-col items-center gap-4 rounded-3xl border border-emerald-400/30 p-6 text-center"
-        >
-          <div className="flex h-16 w-16 items-center justify-center rounded-full border border-emerald-400/40 bg-emerald-400/15 text-emerald-300 shadow-[0_0_40px_-8px_rgba(52,211,153,0.6)]">
-            <CheckCircle2 className="h-8 w-8" aria-hidden="true" />
-          </div>
-          <div>
-            <h2 className="text-lg font-semibold text-emerald-200">对方已收到</h2>
-            <p className="mt-1 text-xs text-muted">已收到对方确认，本次声音发送已自动停止</p>
-          </div>
-
-          <SendingPreview
-            text={previewText}
-            subkind={previewSubkind}
-            binary={binaryDraft}
-            encrypted={isEncrypted}
-            bytes={previewBytes}
-          />
-
-          <button
-            type="button"
-            data-testid="btn-send-next"
-            onClick={clearDraft}
-            className="btn-primary h-12 w-full px-5 text-sm"
-          >
-            继续发送下一条
-          </button>
-        </section>
-      ) : activeTransport === null ? (
+      {!sendingActive ? (
         /* STATE A: Clean Composer (NO pre-send QR canvas!) */
         <section className="glass flex flex-col gap-4 rounded-3xl p-5">
           <div className="flex items-center justify-between gap-2">
@@ -873,7 +702,7 @@ export function SendView() {
                 </span>
               ) : null}
             </div>
-            {(draftText || binaryDraft) ? (
+            {draftText || binaryDraft ? (
               <button
                 type="button"
                 onClick={clearDraft}
@@ -1116,46 +945,6 @@ export function SendView() {
             ) : null}
           </div>
 
-          {/* Clean 2-Button Transport Picker */}
-          <div
-            role="radiogroup"
-            aria-label="发送方式"
-            className="grid grid-cols-2 gap-2 rounded-2xl border border-white/8 bg-[#050e1a]/55 p-1.5"
-          >
-            <button
-              type="button"
-              role="radio"
-              aria-checked={selectedTransport === "acoustic"}
-              data-testid="channel-acoustic"
-              onClick={() => handleChannelPick("acoustic")}
-              className={clsx(
-                "flex items-center justify-center gap-2 rounded-xl py-2 text-xs font-semibold transition",
-                selectedTransport === "acoustic"
-                  ? "bg-sonic/18 text-sonic-soft ring-1 ring-sonic/45"
-                  : "text-muted hover:bg-white/5 hover:text-ink",
-              )}
-            >
-              <Radio className="h-3.5 w-3.5" aria-hidden="true" />
-              声音传
-            </button>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={selectedTransport === "optical"}
-              data-testid="channel-optical"
-              onClick={() => handleChannelPick("optical")}
-              className={clsx(
-                "flex items-center justify-center gap-2 rounded-xl py-2 text-xs font-semibold transition",
-                selectedTransport === "optical"
-                  ? "bg-beacon/20 text-beacon ring-1 ring-beacon/45"
-                  : "text-muted hover:bg-white/5 hover:text-ink",
-              )}
-            >
-              <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
-              扫码传
-            </button>
-          </div>
-
           {/* Primary CTA */}
           <div className="flex flex-wrap gap-2">
             <button
@@ -1167,16 +956,10 @@ export function SendView() {
             >
               {preparing ? (
                 <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-              ) : selectedTransport === "optical" ? (
-                <QrCode className="h-4 w-4" aria-hidden="true" />
               ) : (
-                <Radio className="h-4 w-4" aria-hidden="true" />
+                <QrCode className="h-4 w-4" aria-hidden="true" />
               )}
-              {preparing
-                ? "正在准备…"
-                : selectedTransport === "optical"
-                  ? "生成二维码发送"
-                  : "声音发送"}
+              {preparing ? "正在准备…" : "生成二维码发送"}
             </button>
 
             {!draftText.trim() && !binaryDraft ? (
@@ -1199,8 +982,8 @@ export function SendView() {
             </p>
           ) : null}
         </section>
-      ) : activeTransport === "optical" ? (
-        /* STATE B1: Active Optical Sending Card */
+      ) : (
+        /* STATE B: Active Optical Sending Card */
         <section
           className={clsx(
             fullscreenQr
@@ -1296,74 +1079,6 @@ export function SendView() {
                 {paused ? "继续" : "暂停"}
               </button>
             ) : null}
-            <button
-              type="button"
-              data-testid="btn-stop"
-              onClick={stopActive}
-              className="btn-secondary h-11 flex-1 border-rose-400/35 text-xs text-rose-200 hover:bg-rose-400/15"
-            >
-              <Square className="h-3.5 w-3.5" aria-hidden="true" />
-              停止发送
-            </button>
-          </div>
-        </section>
-      ) : (
-        /* STATE B2: Active Silent Acoustic Sending Card */
-        <section className="glass flex flex-col items-center gap-4 rounded-3xl p-6">
-          <StatusPill tone="live">
-            {waitingForAck ? "等待对方确认" : "静音发送中"}
-          </StatusPill>
-
-          <SendingPreview
-            text={previewText}
-            subkind={previewSubkind}
-            binary={binaryDraft}
-            encrypted={isEncrypted}
-            bytes={previewBytes}
-          />
-
-          <div className="flex w-full flex-col items-center justify-center rounded-2xl border border-white/8 bg-[#050e1a]/65 px-4 py-6">
-            <div className="waveform w-full max-w-xs" data-active="true" aria-hidden="true">
-              {WAVE_BAR_DELAYS.map((delay, idx) => (
-                <span
-                  key={idx}
-                  className="wave-bar"
-                  style={{ animationDelay: `${delay}s` }}
-                />
-              ))}
-            </div>
-          </div>
-
-          <div
-            data-testid="send-progress"
-            aria-live="polite"
-            className="w-full rounded-2xl border border-white/8 bg-[#050e1a]/55 px-3.5 py-2.5 text-center text-xs tabular text-muted"
-          >
-            <p className="font-medium text-ink/90">
-              {waitingForAck
-                ? "正在等待对方确认…"
-                : `正在静音发送 · 第 ${acousticRoundNumber} 轮`}
-            </p>
-            <ProgressBar
-              className="mt-2.5"
-              value={waitingForAck ? roundDuration : roundElapsed}
-              max={roundDuration}
-              label="本轮发送进度"
-            />
-            <p className="mt-2 text-[11px] text-muted">
-              靠近另一台设备即可自动接收 · 收到后会自动停止或手动停止
-            </p>
-          </div>
-
-          <div className="flex w-full gap-2">
-            <button
-              type="button"
-              onClick={() => void switchActiveToOptical()}
-              className="btn-secondary h-11 flex-1 text-xs"
-            >
-              <ArrowRightLeft className="h-3.5 w-3.5 text-beacon" aria-hidden="true" />
-              改用扫码传
-            </button>
             <button
               type="button"
               data-testid="btn-stop"

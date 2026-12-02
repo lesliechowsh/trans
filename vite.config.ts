@@ -61,21 +61,41 @@ export default defineConfig({
       includeManifestIcons: false,
       manifest: {
         id: basePath,
-        name: "声传 Trans",
-        short_name: "声传",
-        description: "用无声超声波与光码在手机和电脑之间传剪贴板、文件与图片",
+        name: "光传 Trans",
+        short_name: "光传",
+        description: "用高速离线光码在手机和电脑之间免网传剪贴板、图片与文件",
+        dir: "ltr",
         lang: "zh-CN",
         categories: ["utilities", "productivity"],
         theme_color: "#07111f",
         background_color: "#07111f",
         display: "standalone",
+        display_override: ["standalone", "minimal-ui"],
         orientation: "any",
         scope: basePath,
         start_url: basePath,
         icons: [
           { src: "icons/icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" },
           { src: "icons/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any" },
+          { src: "icons/icon-maskable-192.png", sizes: "192x192", type: "image/png", purpose: "maskable" },
           { src: "icons/icon-maskable-512.png", sizes: "512x512", type: "image/png", purpose: "maskable" },
+          { src: "icon.svg", sizes: "any", type: "image/svg+xml", purpose: "any" },
+        ],
+        shortcuts: [
+          {
+            name: "扫码接收",
+            short_name: "接收",
+            description: "打开摄像头扫码接收内容",
+            url: `${basePath}?tab=receive`,
+            icons: [{ src: "icons/icon-192.png", sizes: "192x192", type: "image/png" }],
+          },
+          {
+            name: "发送内容",
+            short_name: "发送",
+            description: "输入文字或选择图片/文件生成光码",
+            url: `${basePath}?tab=send`,
+            icons: [{ src: "icons/icon-192.png", sizes: "192x192", type: "image/png" }],
+          },
         ],
         share_target: {
           action: basePath,
@@ -88,8 +108,8 @@ export default defineConfig({
         },
       },
       workbox: {
-        globPatterns: ["**/*.{js,mjs,css,html,png,svg,woff2,wasm}"],
-        // Self-hosted WASM modules (raptorq, zxing-wasm, ggwave, brotli-wasm, jpegxl)
+        globPatterns: ["**/*.{js,mjs,css,html,png,svg,ico,woff2,wasm}"],
+        // Self-hosted WASM modules (raptorq, zxing-wasm, brotli-wasm, jpegxl)
         // must be precached so offline reloads decode immediately.
         globIgnores: ["**/workbox-*.js", "**/sw.js"],
         maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
@@ -99,7 +119,6 @@ export default defineConfig({
     }),
   ],
   optimizeDeps: {
-    include: ["@vpalmisano/ggwave"],
     exclude: ["zxing-wasm", "raptorq", "brotli-wasm", "jpegxl"],
   },
   worker: {
