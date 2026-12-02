@@ -709,6 +709,14 @@ async function run() {
         `Cache Storage missing zxing_reader WASM (entries=${cachedUrls.length})`,
       );
       assert(
+        cachedUrls.some((url) => /brotli_wasm_bg/i.test(url)),
+        `Cache Storage missing brotli_wasm_bg WASM (entries=${cachedUrls.length})`,
+      );
+      assert(
+        cachedUrls.some((url) => /\/jpeg[^/]*\.(?:mjs|wasm)/i.test(url)),
+        `Cache Storage missing jpegxl/jpeg asset (entries=${cachedUrls.length})`,
+      );
+      assert(
         cachedUrls.some((url) => /pcm-tap\.worklet\.js/i.test(url)),
         `Cache Storage missing pcm-tap.worklet.js (entries=${cachedUrls.length})`,
       );

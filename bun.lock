@@ -8,11 +8,13 @@
         "@noble/hashes": "^2.4.0",
         "@vpalmisano/ggwave": "0.4.3-2",
         "base45-ts": "1.0.3",
+        "brotli-wasm": "3.0.1",
         "clsx": "^2.1.1",
         "crc-32": "^1.2.2",
         "fflate": "0.8.3",
         "fft.js": "^4.0.4",
         "idb-keyval": "^6.2.2",
+        "jpegxl": "8.5.0",
         "lucide-react": "^0.468.0",
         "raptorq": "1.7.24",
         "react": "^19.2.0",
@@ -567,6 +569,8 @@
 
     "brace-expansion": ["brace-expansion@1.1.22", "https://registry.npmmirror.com/brace-expansion/-/brace-expansion-1.1.22.tgz", { "dependencies": { "balanced-match": "^1.0.0", "concat-map": "0.0.1" } }, "sha512-CKLDTuSsN0+r1ThM0WkzzBI7dnPI6xEGfa/JnVYIK9JNBA1N1NyPwXVHor//NKD/y3sDxp764sZdLhFK7pH8XQ=="],
 
+    "brotli-wasm": ["brotli-wasm@3.0.1", "https://registry.npmmirror.com/brotli-wasm/-/brotli-wasm-3.0.1.tgz", {}, "sha512-U3K72/JAi3jITpdhZBqzSUq+DUY697tLxOuFXB+FpAE/Ug+5C3VZrv4uA674EUZHxNAuQ9wETXNqQkxZD6oL4A=="],
+
     "browserslist": ["browserslist@4.29.6", "https://registry.npmmirror.com/browserslist/-/browserslist-4.29.6.tgz", { "dependencies": { "baseline-browser-mapping": "^2.11.37", "caniuse-lite": "^1.0.30001826", "electron-to-chromium": "^1.5.486", "node-releases": "^2.0.64", "update-browserslist-db": "^1.4.0" }, "bin": { "browserslist": "cli.js" } }, "sha512-CmVVIQ3RVc5HxYEc9X84GvxK/C8C1wH8TlKAiO7uTxF8PDwt7r8t9Qk3J9NkMOVzX5O/HbLv3yzxZg9HPrnI9w=="],
 
     "buffer-from": ["buffer-from@1.1.2", "https://registry.npmmirror.com/buffer-from/-/buffer-from-1.1.2.tgz", {}, "sha512-E+XQCRwSbaaiChtv6k6Dwgc+bx+Bs6vuKJHHl5kox/BaKbhiXzqQOwK4cO22yElGp2OCmjwVhT3HmxgyPGnJfQ=="],
@@ -868,6 +872,8 @@
     "jake": ["jake@10.9.4", "https://registry.npmmirror.com/jake/-/jake-10.9.4.tgz", { "dependencies": { "async": "^3.2.6", "filelist": "^1.0.4", "picocolors": "^1.1.1" }, "bin": { "jake": "bin/cli.js" } }, "sha512-wpHYzhxiVQL+IV05BLE2Xn34zW1S223hvjtqk0+gsPrwd/8JNLXJgZZM/iPFsYc1xyphF+6M6EvdE5E9MBGkDA=="],
 
     "jiti": ["jiti@2.7.0", "https://registry.npmmirror.com/jiti/-/jiti-2.7.0.tgz", { "bin": { "jiti": "lib/jiti-cli.mjs" } }, "sha512-AC/7JofJvZGrrneWNaEnJeOLUx+JlGt7tNa0wZiRPT4MY1wmfKjt2+6O2p2uz2+skll8OZZmJMNqeke7kKbNgQ=="],
+
+    "jpegxl": ["jpegxl@8.5.0", "https://registry.npmmirror.com/jpegxl/-/jpegxl-8.5.0.tgz", { "peerDependencies": { "@cloudflare/kumo": ">=2.6.0", "@emdash-cms/cloudflare": ">=1.5.0 <2.0.0", "astro": ">=6.0.0", "emdash": ">=1.5.0 <2.0.0", "react": ">=18.0.0" }, "optionalPeers": ["@cloudflare/kumo", "@emdash-cms/cloudflare", "astro", "emdash", "react"], "bin": { "jpegxl": "dist/cli.mjs" } }, "sha512-VURDUjim3YbbVnOeC3FX5b82LdVpov8+TxFGuF/RwcDBKOEdu59BDRqgCYKXQL/6zNYydzCm0cPXagHv35Y2Uw=="],
 
     "js-tokens": ["js-tokens@10.0.2", "https://registry.npmmirror.com/js-tokens/-/js-tokens-10.0.2.tgz", {}, "sha512-DXL98F5NsFBwDz7kcb4UUlrg9ePDgBCPjK4inUYi5gahxsTrKNW8Oh6F3WAuh7hntbP41EL/DkUYccRsDfLQLQ=="],
 

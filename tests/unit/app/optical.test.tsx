@@ -67,14 +67,15 @@ describe("optical mode in minimalist 2-tab UI", () => {
     expect(await screen.findByTestId("btn-light-stop")).toBeInTheDocument();
   });
 
-  it("shows 高清极速 / 原图 toggle for selected images and disables 原图 above 4 MB", async () => {
+  it("defaults <= 4 MB images to lossless original and requires explicit confirmation for > 4 MB lossy compression", async () => {
     const user = userEvent.setup();
+    const fastBytes = new Uint8Array(64_000);
     engineMock.compressImageFile.mockResolvedValueOnce({
-      data: new Uint8Array(64_000),
+      data: fastBytes,
       name: "photo.webp",
       mime: "image/webp",
-      originalSize: 3_200_000,
-      size: 64_000,
+      originalSize: 1_800_000,
+      size: fastBytes.byteLength,
       compressed: true,
     });
 
@@ -84,20 +85,43 @@ describe("optical mode in minimalist 2-tab UI", () => {
     const imgInput = container.querySelector('input[accept="image/*"]') as HTMLInputElement;
     expect(imgInput).not.toBeNull();
 
-    const smallBytes = new Uint8Array(200_000);
-    const smallPhoto = new File([smallBytes], "photo.jpg", { type: "image/jpeg" });
-    Object.defineProperty(smallPhoto, "size", { value: 3_200_000 });
-    smallPhoto.arrayBuffer = vi.fn(async () => smallBytes.buffer);
+    // 1. <= 4 MB image defaults to 100% lossless original
+    const originalBytes = new Uint8Array(200_000);
+    originalBytes[0] = 0xde;
+    originalBytes[1] = 0xad;
+    const smallPhoto = new File([originalBytes], "photo.jpg", { type: "image/jpeg" });
+    Object.defineProperty(smallPhoto, "size", { value: 1_800_000 });
+    smallPhoto.arrayBuffer = vi.fn(async () => originalBytes.buffer);
     await user.upload(imgInput, smallPhoto);
 
-    expect(await screen.findByTestId("img-mode-fast")).toHaveAttribute("aria-checked", "true");
-    expect(screen.getByTestId("img-mode-original")).not.toBeDisabled();
-    expect(screen.getByText(/→/)).toBeInTheDocument();
+    expect(await screen.findByTestId("img-mode-original")).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByTestId("img-mode-fast")).toHaveAttribute("aria-checked", "false");
+    expect(screen.queryByTestId("lossy-notice")).toBeNull();
+    expect(screen.getByTestId("btn-send")).not.toBeDisabled();
 
+    // Explicit opt-in to lossy compression shows transparent notice
+    await user.click(screen.getByTestId("img-mode-fast"));
+    expect(screen.getByTestId("img-mode-fast")).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByTestId("lossy-notice")).toHaveTextContent(
+      "已选压缩加速：将缩小尺寸并降低画质以加快传输",
+    );
+
+    // Switch back to lossless original and verify preparePayload receives raw original bytes
     await user.click(screen.getByTestId("img-mode-original"));
-    expect(screen.getByTestId("img-mode-original")).toHaveAttribute("aria-checked", "true");
+    expect(screen.queryByTestId("lossy-notice")).toBeNull();
+    await user.click(screen.getByTestId("btn-send"));
+    await waitFor(() => expect(engineMock.preparePayload).toHaveBeenCalledTimes(1));
+    expect(engineMock.preparePayload).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "image",
+        name: "photo.jpg",
+        data: originalBytes,
+      }),
+      expect.any(Object),
+    );
+    await user.click(await screen.findByTestId("btn-stop"));
 
-    // Large >4 MB image should keep 高清极速 active and disable 原图
+    // 2. > 4 MB image disables btn-send until user explicitly confirms lossy compression
     engineMock.compressImageFile.mockResolvedValueOnce({
       data: new Uint8Array(72_000),
       name: "huge.webp",
@@ -110,10 +134,45 @@ describe("optical mode in minimalist 2-tab UI", () => {
     const largePhoto = new File([largeBytes], "huge.jpg", { type: "image/jpeg" });
     Object.defineProperty(largePhoto, "size", { value: 6_500_000 });
     largePhoto.arrayBuffer = vi.fn(async () => largeBytes.buffer);
-    await user.upload(imgInput, largePhoto);
+    const imgInputAfter = container.querySelector('input[accept="image/*"]') as HTMLInputElement;
+    await user.upload(imgInputAfter, largePhoto);
 
-    await waitFor(() => expect(screen.getByTestId("img-mode-original")).toBeDisabled());
-    expect(screen.getByTestId("img-mode-fast")).toHaveAttribute("aria-checked", "true");
-    expect(screen.getByText("原图超过 4 MB，已自动使用高清极速")).toBeInTheDocument();
+    const confirmBtn = await screen.findByTestId("btn-confirm-lossy");
+    expect(confirmBtn).toHaveTextContent("确认改为压缩图发送");
+    expect(screen.getByTestId("btn-send")).toBeDisabled();
+
+    await user.click(confirmBtn);
+    expect(await screen.findByTestId("lossy-notice")).toHaveTextContent("已确认使用压缩图发送（有损");
+    expect(screen.getByTestId("btn-send")).not.toBeDisabled();
+  });
+
+  it("keeps SVG vector images strictly lossless without invoking raster compression", async () => {
+    const user = userEvent.setup();
+    const { container } = render(<App />);
+    await user.click(screen.getByTestId("tab-send"));
+
+    const imgInput = container.querySelector('input[accept="image/*"]') as HTMLInputElement;
+    const svgText = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>';
+    const svgBytes = new TextEncoder().encode(svgText);
+    const svgFile = new File([svgBytes], "logo.svg", { type: "image/svg+xml" });
+    svgFile.arrayBuffer = vi.fn(async () => svgBytes.buffer);
+
+    await user.upload(imgInput, svgFile);
+
+    expect(await screen.findByText("logo.svg")).toBeInTheDocument();
+    expect(engineMock.compressImageFile).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("img-mode-fast")).toBeNull();
+    expect(screen.queryByTestId("lossy-confirm-banner")).toBeNull();
+    expect(screen.getByTestId("btn-send")).not.toBeDisabled();
+
+    await user.click(screen.getByTestId("btn-send"));
+    await waitFor(() => expect(engineMock.preparePayload).toHaveBeenCalledTimes(1));
+    const [callInput] = engineMock.preparePayload.mock.calls[0] as [
+      { kind: string; name: string; mime: string; data: Uint8Array },
+    ];
+    expect(callInput.kind).toBe("image");
+    expect(callInput.name).toBe("logo.svg");
+    expect(callInput.mime).toBe("image/svg+xml");
+    expect(Array.from(callInput.data)).toEqual(Array.from(svgBytes));
   });
 });

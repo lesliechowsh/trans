@@ -172,7 +172,7 @@ function main() {
 
   // --- Bundle budget --------------------------------------------------------
   const assetsDir = path.join(DIST, "assets");
-  const bundleFiles = walk(assetsDir).filter((file) => /\.(js|css)$/i.test(file));
+  const bundleFiles = walk(assetsDir).filter((file) => /\.(js|mjs|css)$/i.test(file));
   if (bundleFiles.length === 0) fail("no JS/CSS bundle files found under dist/assets");
   let bundleBytes = 0;
   const sizes = [];
@@ -208,21 +208,26 @@ function main() {
     /(^|\.)github\.com$/i, // vendored library header
   ];
   const isAllowedHost = (host) => ALLOWED_HOSTS.some((rx) => rx.test(host));
-  const LOADERS = [
+  const JS_LOADERS = [
     /\bimportScripts\s*\(\s*["'`](https?:\/\/[^"'`]+)/gi,
     /\bfetch\s*\(\s*["'`](https?:\/\/[^"'`]+)/gi,
-    /\b(?:src|href)\s*=\s*["'](https?:\/\/[^"']+)/gi,
     /\bnew\s+URL\s*\(\s*["'`](https?:\/\/[^"'`]+)/gi,
+    /\.\s*(?:src|href)\s*=\s*["'`](https?:\/\/[^"'`]+)/gi,
+  ];
+  const HTML_LOADERS = [
+    ...JS_LOADERS,
+    /\b(?:src|href)\s*=\s*["'](https?:\/\/[^"']+)/gi,
   ];
   const scanTargets = [
     ...new Set([
       ...bundleFiles,
-      ...walk(DIST).filter((file) => /\.(html|webmanifest|js|css)$/i.test(file)),
+      ...walk(DIST).filter((file) => /\.(html|webmanifest|js|mjs|css)$/i.test(file)),
     ]),
   ];
   for (const file of scanTargets) {
     const text = readFileSync(file, "utf8");
-    for (const rx of LOADERS) {
+    const loaders = /\.html$/i.test(file) ? HTML_LOADERS : JS_LOADERS;
+    for (const rx of loaders) {
       for (const match of text.matchAll(rx)) {
         let host;
         try {
@@ -271,6 +276,12 @@ function main() {
       }
       if (!precacheUrls.some((url) => /zxing_reader.*\.wasm$/i.test(url))) {
         fail("sw.js does not precache zxing_reader*.wasm; offline optical scanning will fail");
+      }
+      if (!precacheUrls.some((url) => /brotli_wasm_bg.*\.wasm$/i.test(url))) {
+        fail("sw.js does not precache brotli_wasm_bg*.wasm; offline Brotli compression will fail");
+      }
+      if (!precacheUrls.some((url) => /(?:^|\/)jpeg[^/]*\.(?:mjs|wasm)$/i.test(url))) {
+        fail("sw.js does not precache jpegxl/jpeg asset; offline bit-exact JPEG recompression will fail");
       }
       if (!precacheUrls.some((url) => /(?:^|\/)pcm-tap\.worklet\.js$/i.test(url))) {
         fail("sw.js does not precache pcm-tap.worklet.js; offline ultrasonic receive will fail");
@@ -413,7 +424,7 @@ function main() {
   const e2eBuild = process.env.VITE_E2E === "1";
   if (!e2eBuild) {
     for (const file of bundleFiles) {
-      if (!/\.js$/i.test(file)) continue;
+      if (!/\.(js|mjs)$/i.test(file)) continue;
       if (readFileSync(file, "utf8").includes("__sonicdrop")) {
         fail(`${relative(file)} ships the window.__sonicdrop debug hook in a non-E2E build`);
       }

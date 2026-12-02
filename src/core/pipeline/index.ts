@@ -6,6 +6,11 @@
  */
 
 import {
+  defaultDecisionEngine,
+  type CompressionPlan,
+  type DecisionEngine,
+} from "../decision";
+import {
   bytesToHex,
   constantTimeEqual,
   sha256Bytes,
@@ -13,6 +18,7 @@ import {
   utf8Encode,
 } from "../protocol/codec";
 import type {
+  CompressionCodec,
   DecodedPayload,
   PayloadMetadata,
   TextSubkind,
@@ -25,13 +31,23 @@ import {
   unbundleFiles,
   type BundleFileInput,
 } from "./bundle";
-import { MAX_DECOMPRESSED_BYTES, safeInflate, smartCompress } from "./compress";
+import {
+  MAX_DECOMPRESSED_BYTES,
+  safeInflate,
+  smartCompress,
+} from "./compress";
 import { decryptBytes, encryptBytes, PassphraseRequiredError } from "./crypto";
 import {
   decodeEnvelope,
   encodeEnvelope,
   EnvelopeIntegrityError,
 } from "./envelope";
+import {
+  compressBrotli,
+  compressJxlJpeg,
+  decompressJxlJpeg,
+  safeDecompressBrotli,
+} from "./wasm-codecs";
 
 export type PackInput =
   | { kind: "text"; text: string; name?: string; mime?: string; createdAt?: number }
@@ -42,8 +58,10 @@ export type PackInput =
 export interface PackOptions {
   /** Optional E2E encryption passphrase (PBKDF2-SHA256 + AES-256-GCM). */
   passphrase?: string;
-  /** Enable smart deflate compression (default: true). */
+  /** Enable smart lossless compression (default: true). */
   compress?: boolean;
+  /** Optional custom decision engine overriding compression/format rules. */
+  decisionEngine?: DecisionEngine;
 }
 
 export interface PackedPayload {
@@ -128,6 +146,58 @@ function resolveTimestamp(createdAt?: number): number {
   return createdAt;
 }
 
+async function executeCodecAttempt(
+  codec: CompressionCodec,
+  raw: Uint8Array,
+  plan: CompressionPlan,
+  mime?: string,
+): Promise<{ data: Uint8Array; compression: CompressionCodec } | null> {
+  if (codec === "none" || raw.length === 0) {
+    return { data: raw, compression: "none" };
+  }
+  if (codec === "jxl-jpeg") {
+    const jxl = await compressJxlJpeg(raw, {
+      effort: plan.effort,
+      minGainRatio: plan.minGainRatio,
+    });
+    return jxl !== null ? { data: jxl, compression: "jxl-jpeg" } : null;
+  }
+  if (codec === "brotli") {
+    const brotli = await compressBrotli(raw, plan.quality);
+    return brotli.length < raw.length * plan.minGainRatio
+      ? { data: brotli, compression: "brotli" }
+      : { data: raw, compression: "none" };
+  }
+  return smartCompress(raw, { mime });
+}
+
+async function applyCompressionPlan(
+  raw: Uint8Array,
+  plan: CompressionPlan,
+  mime?: string,
+): Promise<{ data: Uint8Array; compression: CompressionCodec }> {
+  try {
+    const primary = await executeCodecAttempt(plan.codec, raw, plan, mime);
+    if (primary !== null) {
+      return primary;
+    }
+  } catch {
+    /* Fall through to fallbackCodec cleanly when primary WASM codec fails. */
+  }
+
+  if (plan.fallbackCodec && plan.fallbackCodec !== plan.codec) {
+    try {
+      const fallback = await executeCodecAttempt(plan.fallbackCodec, raw, plan, mime);
+      if (fallback !== null) {
+        return fallback;
+      }
+    } catch {
+      /* Final fallback is uncompressed raw bytes. */
+    }
+  }
+  return { data: raw, compression: "none" };
+}
+
 /**
  * Pack text, image, file, or multi-file bundle into a compact, verified v3 binary envelope.
  */
@@ -170,12 +240,19 @@ export async function packPayload(
   }
 
   const rawDigest = sha256Bytes(raw);
-  const compressed =
-    opts.compress === false
-      ? { data: raw, compression: "none" as const }
-      : smartCompress(raw, { mime });
-
   const hasPassphrase = opts.passphrase !== undefined && opts.passphrase.length > 0;
+  const engine = opts.decisionEngine ?? defaultDecisionEngine;
+  const compressionPlan = engine.decideCompression({
+    kind: input.kind,
+    rawBytes: raw.length,
+    bytes: raw,
+    name,
+    mime,
+    encrypted: hasPassphrase,
+    compress: opts.compress !== false,
+  });
+  const compressed = await applyCompressionPlan(raw, compressionPlan, mime);
+
   const body = hasPassphrase
     ? await encryptBytes(compressed.data, opts.passphrase!)
     : compressed.data;
@@ -235,8 +312,16 @@ export async function unpackPayload(
     afterCrypto = env.body;
   }
 
-  const raw =
-    env.compression === "deflate" ? safeInflate(afterCrypto, maxBytes) : afterCrypto;
+  let raw: Uint8Array;
+  if (env.compression === "deflate") {
+    raw = safeInflate(afterCrypto, maxBytes);
+  } else if (env.compression === "brotli") {
+    raw = await safeDecompressBrotli(afterCrypto, maxBytes);
+  } else if (env.compression === "jxl-jpeg") {
+    raw = await decompressJxlJpeg(afterCrypto, maxBytes);
+  } else {
+    raw = afterCrypto;
+  }
 
   if (raw.length !== env.header.o) {
     throw new EnvelopeIntegrityError(
@@ -337,3 +422,21 @@ export {
   type EnvelopeHeader,
   type EnvelopeInspection,
 } from "./envelope";
+export {
+  BROTLI_LARGE_QUALITY,
+  BROTLI_SHORT_QUALITY,
+  BROTLI_SHORT_THRESHOLD_BYTES,
+  JXL_JPEG_EFFORT,
+  LOSSLESS_GAIN_RATIO,
+  compressBrotli,
+  compressJxlJpeg,
+  decompressJxlJpeg,
+  isJpegMagic,
+  isJpegPayload,
+  safeDecompressBrotli,
+  setWasmCodecLoadersForTests,
+  type BrotliCodecModule,
+  type BrotliDecompressStreamLike,
+  type BrotliStreamResultLike,
+  type JxlJpegCodecModule,
+} from "./wasm-codecs";

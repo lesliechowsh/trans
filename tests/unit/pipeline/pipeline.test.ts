@@ -1,25 +1,37 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { deflateSync } from "fflate";
 import fc from "fast-check";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   DecompressionLimitError,
   EnvelopeIntegrityError,
   PassphraseRequiredError,
   WrongPassphraseError,
+  compressBrotli,
   detectTextSubkind,
   encodeEnvelope,
   inspectEnvelope,
   packPayload,
+  setWasmCodecLoadersForTests,
   unpackPayload,
 } from "../../../src/core/pipeline";
-import { sha256Bytes } from "../../../src/core/protocol";
+import { sha256Bytes, sha256Hex } from "../../../src/core/protocol";
+
+const SAMPLE_JPEG_BYTES = new Uint8Array(
+  readFileSync(path.resolve(import.meta.dirname, "fixtures/sample.jpg")),
+);
 
 describe("pipeline/index (packPayload & unpackPayload)", () => {
+  afterEach(() => {
+    setWasmCodecLoadersForTests();
+  });
+
   it("round-trips text, image, file, and multi-file bundle payloads", async () => {
-    // 1. Compressible text
+    // 1. Compressible text uses Brotli WASM by default
     const text = "SonicDrop clipboard sync test! ".repeat(25);
     const packedText = await packPayload({ kind: "text", text, createdAt: 100 });
-    expect(packedText.metadata.compression).toBe("deflate");
+    expect(packedText.metadata.compression).toBe("brotli");
     expect(packedText.metadata.encrypted).toBe(false);
     expect(packedText.bytes.length).toBeLessThan(packedText.metadata.originalBytes);
 
@@ -27,6 +39,34 @@ describe("pipeline/index (packPayload & unpackPayload)", () => {
     expect(unpackedText.metadata.kind).toBe("text");
     expect(unpackedText.text).toBe(text);
     expect(unpackedText.sha256).toBe(packedText.sha256);
+
+    // 1b. Legacy deflate SD3 envelope remains 100% backwards-compatible
+    const legacyRaw = new TextEncoder().encode("Legacy deflate compatibility check! ".repeat(10));
+    const legacyDeflate = encodeEnvelope({
+      kind: "text",
+      compression: "deflate",
+      encrypted: false,
+      header: { m: "text/plain", o: legacyRaw.length, t: 101 },
+      body: deflateSync(legacyRaw, { level: 6 }),
+      sha256: sha256Bytes(legacyRaw),
+    });
+    const unpackedLegacy = await unpackPayload(legacyDeflate);
+    expect(unpackedLegacy.metadata.compression).toBe("deflate");
+    expect(unpackedLegacy.data).toEqual(legacyRaw);
+
+    // 1c. Real JPEG photo uses 100% bit-exact lossless jxl-jpeg and restores identical SHA-256
+    const packedRealJpeg = await packPayload({
+      kind: "image",
+      data: SAMPLE_JPEG_BYTES,
+      name: "photo.jpg",
+      mime: "image/jpeg",
+    });
+    expect(packedRealJpeg.metadata.compression).toBe("jxl-jpeg");
+    expect(packedRealJpeg.bytes.length).toBeLessThan(SAMPLE_JPEG_BYTES.length);
+    const unpackedRealJpeg = await unpackPayload(packedRealJpeg.bytes);
+    expect(unpackedRealJpeg.metadata.compression).toBe("jxl-jpeg");
+    expect(unpackedRealJpeg.data).toEqual(SAMPLE_JPEG_BYTES);
+    expect(unpackedRealJpeg.sha256).toBe(sha256Hex(SAMPLE_JPEG_BYTES));
 
     // 2. Uncompressed text option
     const plainText = await packPayload(
@@ -136,6 +176,36 @@ describe("pipeline/index (packPayload & unpackPayload)", () => {
     await expect(unpackPayload(bombEnv, { maxDecompressedBytes: 4096 })).rejects.toBeInstanceOf(
       DecompressionLimitError,
     );
+
+    // Brotli bomb hidden in an SD3 envelope.
+    const brotliBomb = await compressBrotli(new Uint8Array(256 * 1024));
+    const brotliBombEnv = encodeEnvelope({
+      kind: "file",
+      compression: "brotli",
+      encrypted: false,
+      header: { n: "brotli-bomb.bin", o: 256 * 1024, t: 1 },
+      body: brotliBomb,
+      sha256: new Uint8Array(32),
+    });
+    await expect(
+      unpackPayload(brotliBombEnv, { maxDecompressedBytes: 4096 }),
+    ).rejects.toBeInstanceOf(DecompressionLimitError);
+
+    // Fallback to deflate when Brotli WASM fails to load.
+    setWasmCodecLoadersForTests({
+      brotli: async () => {
+        throw new Error("brotli unavailable");
+      },
+    });
+    const fallbackPacked = await packPayload({
+      kind: "text",
+      text: "Fallback to fflate deflate cleanly! ".repeat(20),
+    });
+    expect(fallbackPacked.metadata.compression).toBe("deflate");
+    expect((await unpackPayload(fallbackPacked.bytes)).text).toBe(
+      "Fallback to fflate deflate cleanly! ".repeat(20),
+    );
+    setWasmCodecLoadersForTests();
 
     // Invalid createdAt.
     await expect(packPayload({ kind: "text", text: "hi", createdAt: -10 })).rejects.toThrow(

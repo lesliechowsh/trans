@@ -21,17 +21,20 @@
     "selftest:verifier": "bun scripts/mutation-check.mjs --self-test",
     "verify": "bun scripts/verify.mjs",
     "verify:fast": "bun scripts/verify.mjs --fast",
-    "dev:https": "HTTPS=1 vite --host"
+    "dev:https": "HTTPS=1 vite --host",
+    "bench:compression": "bun scripts/bench-compression.mjs"
   },
   "dependencies": {
     "@noble/hashes": "^2.4.0",
     "@vpalmisano/ggwave": "0.4.3-2",
     "base45-ts": "1.0.3",
+    "brotli-wasm": "3.0.1",
     "clsx": "^2.1.1",
     "crc-32": "^1.2.2",
     "fflate": "0.8.3",
     "fft.js": "^4.0.4",
     "idb-keyval": "^6.2.2",
+    "jpegxl": "8.5.0",
     "lucide-react": "^0.468.0",
     "raptorq": "1.7.24",
     "react": "^19.2.0",

@@ -1,5 +1,5 @@
 import { bytesToHex, utf8DecodeStrict, utf8Encode } from "../protocol/codec";
-import type { PayloadKind, PayloadMetadata } from "../protocol/types";
+import type { CompressionCodec, PayloadKind, PayloadMetadata } from "../protocol/types";
 
 /**
  * Compact binary v3 envelope wire format:
@@ -10,10 +10,12 @@ import type { PayloadKind, PayloadMetadata } from "../protocol/types";
  *                 bit 0 (0x01): deflate compressed
  *                 bit 1 (0x02): AES-256-GCM encrypted
  *                 bits 2..3   : kind (0=text, 1=image, 2=file, 3=bundle)
- *                 bits 4..7   : reserved (must be 0)
+ *                 bit 4 (0x10): brotli compressed
+ *                 bit 5 (0x20): bit-exact lossless JXL-JPEG recompressed
+ *                 bits 6..7   : reserved (must be 0; at most one compression bit may be set)
  *   5..7        headerLen (u16 BE)
  *   7..7+H      UTF-8 JSON metadata `{ n?, m?, c?, o, t }`
- *   7+H..N-32   body bytes (raw / deflated / encrypted)
+ *   7+H..N-32   body bytes (raw / compressed / encrypted)
  *   N-32..N     32-byte SHA-256 digest of unencrypted raw payload
  */
 
@@ -29,7 +31,9 @@ const FLAG_DEFLATE = 0x01;
 const FLAG_AES_GCM = 0x02;
 const FLAG_KIND_SHIFT = 2;
 const FLAG_KIND_MASK = 0x03;
-const FLAG_RESERVED_MASK = 0xf0;
+const FLAG_BROTLI = 0x10;
+const FLAG_JXL_JPEG = 0x20;
+const FLAG_RESERVED_MASK = 0xc0;
 
 const KIND_TO_CODE: Readonly<Record<PayloadKind, number>> = {
   text: 0,
@@ -64,7 +68,7 @@ export interface EnvelopeHeader {
 
 export interface EncodeEnvelopeInput {
   kind: PayloadKind;
-  compression: "none" | "deflate";
+  compression: CompressionCodec;
   encrypted: boolean;
   header: EnvelopeHeader;
   body: Uint8Array;
@@ -74,7 +78,7 @@ export interface EncodeEnvelopeInput {
 export interface DecodedEnvelope {
   version: number;
   kind: PayloadKind;
-  compression: "none" | "deflate";
+  compression: CompressionCodec;
   encrypted: boolean;
   needsPassphrase: boolean;
   header: EnvelopeHeader;
@@ -131,8 +135,17 @@ export function encodeEnvelope(input: EncodeEnvelopeInput): Uint8Array {
     throw new RangeError(`Envelope header JSON too large (${headerBytes.length} > 65535 bytes)`);
   }
 
+  const compressionFlag =
+    input.compression === "deflate"
+      ? FLAG_DEFLATE
+      : input.compression === "brotli"
+        ? FLAG_BROTLI
+        : input.compression === "jxl-jpeg"
+          ? FLAG_JXL_JPEG
+          : 0;
+
   const flags =
-    (input.compression === "deflate" ? FLAG_DEFLATE : 0) |
+    compressionFlag |
     (input.encrypted ? FLAG_AES_GCM : 0) |
     ((KIND_TO_CODE[input.kind] & FLAG_KIND_MASK) << FLAG_KIND_SHIFT);
 
@@ -173,7 +186,20 @@ export function decodeEnvelope(bytes: Uint8Array): DecodedEnvelope {
   if ((flags & FLAG_RESERVED_MASK) !== 0) {
     throw new EnvelopeError("Invalid envelope flags: reserved bits set");
   }
-  const compression: "none" | "deflate" = (flags & FLAG_DEFLATE) !== 0 ? "deflate" : "none";
+  const hasDeflate = (flags & FLAG_DEFLATE) !== 0;
+  const hasBrotli = (flags & FLAG_BROTLI) !== 0;
+  const hasJxlJpeg = (flags & FLAG_JXL_JPEG) !== 0;
+  const compressionBits = (hasDeflate ? 1 : 0) + (hasBrotli ? 1 : 0) + (hasJxlJpeg ? 1 : 0);
+  if (compressionBits > 1) {
+    throw new EnvelopeError("Invalid envelope flags: multiple compression bits set");
+  }
+  const compression: CompressionCodec = hasDeflate
+    ? "deflate"
+    : hasBrotli
+      ? "brotli"
+      : hasJxlJpeg
+        ? "jxl-jpeg"
+        : "none";
   const encrypted = (flags & FLAG_AES_GCM) !== 0;
   const kind = CODE_TO_KIND[(flags >> FLAG_KIND_SHIFT) & FLAG_KIND_MASK]!;
 

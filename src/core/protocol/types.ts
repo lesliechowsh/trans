@@ -22,6 +22,8 @@ export interface TransportAdvice {
   acousticHardCapBytes: number;
 }
 
+export type CompressionCodec = "none" | "deflate" | "brotli" | "jxl-jpeg";
+
 export interface PayloadMetadata {
   kind: PayloadKind;
   name?: string;
@@ -30,7 +32,7 @@ export interface PayloadMetadata {
   fileCount?: number;
   originalBytes: number;
   compressedBytes: number;
-  compression: "none" | "deflate";
+  compression: CompressionCodec;
   encrypted: boolean;
 }
 

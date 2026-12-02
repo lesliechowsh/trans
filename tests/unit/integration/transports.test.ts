@@ -39,7 +39,7 @@ import {
   smartCompress,
   unpackPayload,
 } from "../../../src/core/pipeline";
-import { utf8Decode, utf8Encode } from "../../../src/core/protocol";
+import { sha256Hex, utf8Decode, utf8Encode } from "../../../src/core/protocol";
 
 const SAMPLE_RATE = 48_000;
 
@@ -541,5 +541,119 @@ describe("End-to-end optical transport (pipeline + SD2 Base45 + uqr + zxing-wasm
       expect(unpacked.files).toHaveLength(2);
       expect(unpacked.sha256).toBe(bundlePayload.sha256);
     }
+  });
+
+  it("transfers lossless Brotli-compressed ZH+EN text through real optical QR (uqr -> zxing-wasm) and ultrasonic chunks", async () => {
+    const snippet =
+      "声传 SonicDrop 测试：验证码 482910，会议室 B3-402，链接 https://meet.example.com/room/offline-sync-2026，请确认文档已同步并检查离线模式状态。Please verify SHA-256 checksum before saving.";
+    const packed = await packPayload({ kind: "text", text: snippet, createdAt: 500 });
+    const unpackedRaw = await packPayload(
+      { kind: "text", text: snippet, createdAt: 500 },
+      { compress: false },
+    );
+    expect(packed.metadata.compression).toBe("brotli");
+    expect(packed.bytes.length).toBeLessThan(unpackedRaw.bytes.length);
+
+    // 1) Optical static SD2S QR -> uqr -> RGBA -> zxing-wasm -> unpackPayload
+    const qrText = encodeOpticalText("single", packed.bytes);
+    expect(qrText.startsWith("SD2S:")).toBe(true);
+    const matrix = generateQrMatrix(qrText, {
+      ecc: OPTICAL_DENSITIES.robust.ecc,
+      border: OPTICAL_DENSITIES.robust.border,
+    });
+    const rgba = renderQrMatrixToRgba(matrix, 4);
+    const hits = await readBarcodes(
+      {
+        data: rgba.data,
+        width: rgba.width,
+        height: rgba.height,
+        colorSpace: "srgb",
+      } as ImageData,
+      { formats: ["QRCode"], maxNumberOfSymbols: 1 },
+    );
+    expect(hits).toHaveLength(1);
+    const parsedOptical = decodeOpticalText(hits[0]!.text);
+    expect(parsedOptical?.kind).toBe("single");
+    const opticalUnpacked = await unpackPayload(parsedOptical!.payload);
+    expect(opticalUnpacked.text).toBe(snippet);
+    expect(opticalUnpacked.sha256).toBe(packed.sha256);
+
+    // 2) Ultrasonic 64 B chunk stream -> ggwave PCM -> AcousticChunkAssembler -> unpackPayload
+    const chunkFrames = encodeAcousticChunks(packed.bytes, 0x5151);
+    const tx = await UltrasonicTransmitter.create({
+      profile: "fast-silent",
+      sampleRate: SAMPLE_RATE,
+    });
+    const pcm = concatPcm(
+      chunkFrames.map((f) => tx.encodeRawFrame(f)),
+      4_800,
+    );
+    const rx = await UltrasonicReceiver.create({
+      sampleRate: SAMPLE_RATE,
+      profiles: ["fast-silent"],
+      frameSizes: [STD_FRAME_BYTES],
+    });
+    const assembler = new AcousticChunkAssembler();
+    let reconstructed: Uint8Array | null = null;
+    try {
+      for (const frame of [...rx.feed(pcm), ...rx.flush()]) {
+        if (frame.kind !== "chunk") continue;
+        const ev = assembler.ingest(frame.payload);
+        if (ev?.kind === "complete") {
+          reconstructed = ev.data;
+          break;
+        }
+      }
+    } finally {
+      rx.dispose();
+    }
+    expect(reconstructed).toEqual(packed.bytes);
+    const acousticUnpacked = await unpackPayload(reconstructed!);
+    expect(acousticUnpacked.text).toBe(snippet);
+    expect(acousticUnpacked.sha256).toBe(packed.sha256);
+  }, 60_000);
+
+  it("transfers a 100% bit-exact lossless JPEG (SD3 jxl-jpeg) through RaptorQ FountainMessage -> FountainAssembler -> unpackPayload", async () => {
+    const jpegPath = resolve(process.cwd(), "tests/unit/pipeline/fixtures/sample.jpg");
+    const rawJpeg = new Uint8Array(readFileSync(jpegPath));
+    const originalSha = sha256Hex(rawJpeg);
+
+    const packed = await packPayload({
+      kind: "image",
+      data: rawJpeg,
+      name: "sample.jpg",
+      mime: "image/jpeg",
+      createdAt: 600,
+    });
+    expect(packed.metadata.compression).toBe("jxl-jpeg");
+    expect(packed.bytes.length).toBeLessThan(rawJpeg.length);
+
+    const preset = OPTICAL_DENSITIES.balanced;
+    const msg = await FountainMessage.fromEnvelope(packed.bytes, {
+      mtu: preset.mtu,
+      msgId: 0x6060,
+      createdAt: 600,
+    });
+    const packets = msg.packets();
+    const assembler = new FountainAssembler({ expectedMtu: preset.mtu });
+    let completed: Uint8Array | null = null;
+    for (const pkt of packets) {
+      const qrText = encodeOpticalText("fountain", pkt);
+      const decoded = decodeOpticalText(qrText);
+      expect(decoded?.kind).toBe("fountain");
+      const ev = assembler.ingest(decoded!.payload);
+      if (ev?.kind === "complete") {
+        completed = ev.message.data;
+        break;
+      }
+    }
+    expect(completed).toEqual(packed.bytes);
+
+    const unpacked = await unpackPayload(completed!);
+    expect(unpacked.metadata.kind).toBe("image");
+    expect(unpacked.metadata.compression).toBe("jxl-jpeg");
+    expect(unpacked.data.length).toBe(rawJpeg.length);
+    expect(sha256Hex(unpacked.data)).toBe(originalSha);
+    expect(unpacked.sha256).toBe(originalSha);
   });
 });

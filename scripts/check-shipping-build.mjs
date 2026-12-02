@@ -44,7 +44,7 @@ try {
 
 const offenders = [];
 for (const file of walk(path.join(DIST, "assets"))) {
-  if (!/\.js$/i.test(file)) continue;
+  if (!/\.(js|mjs)$/i.test(file)) continue;
   if (readFileSync(file, "utf8").includes(MARKER)) offenders.push(path.relative(ROOT, file));
 }
 

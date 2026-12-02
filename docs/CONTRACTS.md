@@ -15,7 +15,7 @@ zero servers and zero CDN runtime dependencies.
   - Optical RX: `zxing-wasm/reader` (`3.1.8`, C++ ZXing-C++ WASM in Web Worker, + native `BarcodeDetector` fast-path)
   - Optical TX: `uqr` (`0.1.3`, zero-dep QR matrix generator) + `base45-ts` (`1.0.3`, RFC 9285 Alphanumeric Mode)
   - Fountain link layer: `raptorq` (`1.7.24`, RFC 6330 Rust WASM, single `.wasm` asset)
-  - Compression & bundling: `fflate` (`0.8.3`, raw deflate/inflate + ZIP)
+  - Compression & bundling: `brotli-wasm` (`3.0.1`, Q6/Q9 general lossless + streaming bomb guard), `jpegxl` (`8.5.0`, `jpegxl/jpeg` effort 3 bit-exact lossless JPEG recompression), `fflate` (`0.8.3`, ZIP bundling & backwards-compatible raw deflate/inflate)
   - E2E encryption: native WebCrypto (`crypto.subtle` PBKDF2-SHA256 + AES-256-GCM)
   - Hashing & framing: `@noble/hashes` (SHA-256), `crc-32` (IEEE 802.3), `fft.js` (Welch PSD & live spectrum)
 - **Strict TypeScript (`strict: true`, zero `any`)**: Everything under `src/core/**` is pure,
@@ -23,14 +23,21 @@ zero servers and zero CDN runtime dependencies.
 
 ---
 
-## 1. Unified v3 Payload Pipeline (`src/core/pipeline/`)
+## 1. Unified Extensible Core Decision Engine (`src/core/decision/`) & v3 Pipeline (`src/core/pipeline/`)
+
+- **Single-source pure decision engine (`src/core/decision/`)**:
+  - `formats.ts`: Pure zero-DOM `classifyFormat` with strict precedence **Magic Bytes > MIME > Extension > PayloadKind > Fallback** across 16 categories (`text`, `code`, `svg`, `jpeg`, `png`, `webp`, `gif`, `heic`, `bmp`, `pdf`, `office`, `archive`, `audio`, `video`, `wasm`, `binary`). `svg` is classified as compressible vector (`isRasterImage: false`) so it is never lossily rasterized.
+  - `rules.ts` & `engine.ts`: Priority-ordered pluggable rule contracts (`CompressionRule`, `LossyPolicyRule`, `TransportRule`), immutable `DecisionEngine.extend(...)` for custom extensions, and `decideTransfer(input)` producing `{ format, compression, lossyPolicy, transport, trace }` shared identically by `packPayload`, `SendView.tsx`, and `engine.ts`.
 
 All payloads pass through one shared pipeline before entering either physical transport:
 
 ```
 raw input (text | image | file | bundle)
   → optional ZIP bundling (bundleFiles, path-traversal sanitization)
-  → smart deflate (fflate, skips incompressible MIMEs & <5% gain)
+  → 100% bit-exact smart lossless compression:
+      • JPEG magic/MIME → jpegxl/jpeg (effort 3, bit-exact SHA-256 restore, adopted if < 95%)
+      • compressible payloads → brotli-wasm (Q6 <= 1 KiB, Q9 > 1 KiB, fallback fflate, adopted if < 95%)
+      • incompressible containers (PNG/WebP/HEIC/ZIP/7z/Office/PDF/AV) → skipped
   → optional E2E encryption (PBKDF2-SHA256 100k iters + 16B salt + 12B IV + AES-256-GCM)
   → compact "SD3" binary envelope + trailing 32-byte SHA-256 of unencrypted raw payload
 ```
@@ -42,10 +49,12 @@ Offset     Size   Field
 0..3       3      Magic "SD3" (0x53 0x44 0x33)
 3          1      Version = 0x01
 4          1      Flags:
-                    bit 0 (0x01): deflate compressed
+                    bit 0 (0x01): fflate deflate compressed
                     bit 1 (0x02): AES-256-GCM encrypted
                     bits 2..3   : kind (0=text, 1=image, 2=file, 3=bundle)
-                    bits 4..7   : reserved (must be 0)
+                    bit 4 (0x10): brotli-wasm compressed
+                    bit 5 (0x20): jpegxl/jpeg bit-exact lossless JPEG recompressed
+                    bits 6..7   : reserved (must be 0; at most one compression bit may be set)
 5..7       2      headerLen (u16 big-endian)
 7..7+H     H      UTF-8 JSON metadata { n?: name, m?: mime, c?: fileCount, o: originalBytes, t: createdAt }
 7+H..N-32  B      Body bytes (raw / deflated / [16B salt][12B iv][ciphertext+16B tag])
@@ -54,7 +63,8 @@ N-32..N    32     Raw 32-byte SHA-256 digest of unencrypted raw payload
 
 ### Safety & Security Guards
 
-- **Deflate bomb guard (`compress.ts`)**: `safeInflate` streams 4 KiB slices through `fflate.Inflate` and throws `DecompressionLimitError` the moment inflated output exceeds `MAX_DECOMPRESSED_BYTES` (`16 MiB`).
+- **Lossless-by-default & explicit lossy consent (`SendView.tsx`, `store.ts`)**: `settings.autoCompress` defaults to `false`; `<= 4 MiB` images always default to lossless original (`img-mode-original`, with transparent bit-exact `jxl-jpeg` wire compression for JPEGs); opt-in lossy (`img-mode-fast`) shows an explicit quality-reduction warning, and `> 4 MiB` images keep `btn-send` disabled until the user explicitly confirms via `btn-confirm-lossy`.
+- **Decompression bomb guards (`compress.ts`, `wasm-codecs.ts`)**: `safeInflate` (4 KiB `fflate.Inflate` slices), `safeDecompressBrotli` (4 KiB `DecompressStream` slices), and `decompressJxlJpeg` all throw `DecompressionLimitError` if output exceeds `MAX_DECOMPRESSED_BYTES` (`16 MiB`).
 - **ZIP bomb & path-traversal guard (`bundle.ts`)**: `safeFileName` strips `..`/`.` segments, leading slashes, Windows drive prefixes, NUL/control bytes, and forbidden punctuation; `unbundleFiles` caps both declared and actual extracted bytes at `16 MiB` and file count at `1000` (`BundleLimitError`).
 - **Passphrase encryption (`crypto.ts`)**: `inspectEnvelope(bytes)` reveals `needsPassphrase` and public metadata without decrypting; `unpackPayload` throws `PassphraseRequiredError` when missing and `WrongPassphraseError` on bad passphrase or tampered ciphertext/tag.
 - **Transport advisor (`advisor.ts`)**:
@@ -123,9 +133,9 @@ All 10 automated gates run via `bun run verify` (see [`AGENTS.md`](../AGENTS.md)
 2. `bun run lint`: `eslint . --max-warnings=0`
 3. `bun run test:coverage`: Vitest + `fast-check` with `istanbul` per-file thresholds (`src/core/**/*.ts`: lines ≥ 90%, statements ≥ 90%, functions ≥ 90%, branches ≥ 85%)
 4. `bun run build`: Vite + `vite-plugin-pwa` (strips unused `zxing-wasm` CDN string in both main & worker pipelines via `stripZxingCdnPlugin`)
-5. `bun run artifacts`: `scripts/check-artifacts.mjs` (manifest, icons, hard-enforced `sw.js` `raptorq_bg*.wasm` + `zxing_reader*.wasm` + `pcm-tap.worklet.js` precache with zero duplicate URLs, size budgets, zero third-party CDN origins, `src/vendor/**/*.js` native ESM export + zero dangling `sourceMappingURL`, root MIT `LICENSE`, and zero-PII/home-path privacy scan across tracked files, `git log --all`, and local git config)
+5. `bun run artifacts`: `scripts/check-artifacts.mjs` (manifest, icons, hard-enforced `sw.js` `raptorq_bg*.wasm` + `zxing_reader*.wasm` + `brotli_wasm_bg*.wasm` + `jpeg*.mjs` + `pcm-tap.worklet.js` precache with zero duplicate URLs, size budgets, zero third-party CDN origins, `src/vendor/**/*.js` native ESM export + zero dangling `sourceMappingURL`, root MIT `LICENSE`, and zero-PII/home-path privacy scan across tracked files, `git log --all`, and local git config)
 6. `bun run e2e:dev`: `scripts/e2e-dev.sh` + `scripts/e2e-dev.mjs` via `ego-browser` against live `HTTPS=1 vite` (`dev:https` ultrasonic TX, static & high-entropy multi-frame fountain QR, AES-256-GCM passphrase flow, acoustic/optical loopbacks, zero console/page/HTTP≥400 errors, zero Vite server log errors, `.verify/e2e-dev.png`)
 7. `bun run e2e`: `scripts/e2e-browser.sh` + `scripts/e2e-browser.mjs` via `ego-browser` against production `vite preview` (verifies `acoustic-loopback` with `leakageDbc <= -70`, `optical-loopback`, ultrasonic & multi-frame fountain QR TX, 2-tab Send/Receive flow, mobile `390×844` zero horizontal overflow, real CDP offline cold-reload + offline optical loopback via `pwa-offline-reload`, zero console/page/HTTP≥400 errors, `.verify/e2e.png`)
-8. `bun run mutation`: `scripts/mutation-check.mjs` + `scripts/mutants.mjs` (26 semantic mutants across acoustic, optical, pipeline, and fountain invariants must all be KILLED; whitespace control mutant must SURVIVE)
+8. `bun run mutation`: `scripts/mutation-check.mjs` + `scripts/mutants.mjs` (30 semantic mutants across acoustic, optical, pipeline, decision engine, and fountain invariants must all be KILLED; whitespace control mutant must SURVIVE)
 9. `bun run selftest:verifier`: proves mutation harness distinguishes weak vs strong tests
 10. `shipping`: `scripts/check-shipping-build.mjs` rebuilds without `VITE_E2E` and asserts zero `__sonicdrop` references in `dist/assets/*.js`

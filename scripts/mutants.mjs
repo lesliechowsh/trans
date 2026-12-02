@@ -235,6 +235,36 @@ export const MUTANTS = [
       "decryptBytes swallows AES-GCM auth failures instead of throwing WrongPassphraseError",
   },
   {
+    id: "pipeline-brotli-bomb-guard-disabled",
+    file: "src/core/pipeline/wasm-codecs.ts",
+    find:
+      "        if (totalBytes > maxBytes) {\n" +
+      "          throw new DecompressionLimitError(totalBytes, maxBytes);\n" +
+      "        }",
+    replace:
+      "        if (false) {\n" +
+      "          throw new DecompressionLimitError(totalBytes, maxBytes);\n" +
+      "        }",
+    tests: ["tests/unit/pipeline/wasm-codecs.test.ts"],
+    description:
+      "safeDecompressBrotli disables its max-decompressed-size ceiling, exposing the decoder to Brotli bombs",
+  },
+  {
+    id: "pipeline-envelope-multi-compression-ignored",
+    file: "src/core/pipeline/envelope.ts",
+    find:
+      "  if (compressionBits > 1) {\n" +
+      "    throw new EnvelopeError(\"Invalid envelope flags: multiple compression bits set\");\n" +
+      "  }",
+    replace:
+      "  if (false) {\n" +
+      "    throw new EnvelopeError(\"disabled\");\n" +
+      "  }",
+    tests: ["tests/unit/pipeline/envelope.test.ts"],
+    description:
+      "decodeEnvelope accepts malformed envelopes with conflicting compression flags set simultaneously",
+  },
+  {
     id: "pipeline-envelope-reserved-flags-ignored",
     file: "src/core/pipeline/envelope.ts",
     find:
@@ -272,6 +302,30 @@ export const MUTANTS = [
     tests: ["tests/unit/pipeline/advisor.test.ts"],
     description:
       "adviseTransport allows silent ultrasound above the 4096-byte compressed hard cap",
+  },
+
+  /* ------------------------------------------------------------------ *
+   * Unified core decision engine invariants (2)
+   * ------------------------------------------------------------------ */
+  {
+    id: "decision-lossy-confirm-bypassed",
+    file: "src/core/decision/rules.ts",
+    find: "      if (ctx.input.autoCompressLossy || ctx.input.lossyConfirmed) {",
+    replace:
+      "      if (true) { // mutant: oversized raster image silently approved without explicit user consent",
+    tests: ["tests/unit/decision/engine.test.ts"],
+    description:
+      "raster-over-message-cap silently allows lossy image sending without explicit user confirmation",
+  },
+  {
+    id: "decision-acoustic-cap-bypassed",
+    file: "src/core/decision/rules.ts",
+    find: "      const selected: TransportKind = !acousticAllowed",
+    replace:
+      "      const selected: TransportKind = false // mutant: acoustic hard cap bypassed",
+    tests: ["tests/unit/decision/engine.test.ts"],
+    description:
+      "default-airgap-transport lets preferredChannel='acoustic' bypass the 512 B acoustic hard cap",
   },
 
   /* ------------------------------------------------------------------ *

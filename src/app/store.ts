@@ -16,16 +16,18 @@ import type {
 } from "./types";
 import { clamp, randomId } from "./util";
 
-const SETTINGS_KEY = "sonicdrop:settings:v3";
+const SETTINGS_KEY = "sonicdrop:settings:v4";
 const INSTALL_KEY = "sonicdrop:install-dismissed:v1";
 
 /**
- * `autoCopy` is off by default: sound and QR are nearby broadcast channels,
- * so writing incoming text to the clipboard requires explicit user opt-in.
+ * Both `autoCopy` and `autoCompress` are off by default:
+ * - writing incoming text to the clipboard requires explicit user opt-in;
+ * - image transfers stay 100% lossless original unless the user explicitly
+ *   confirms lossy compression.
  */
 const DEFAULT_SETTINGS: AppSettings = {
   autoCopy: false,
-  autoCompress: true,
+  autoCompress: false,
 };
 
 function readJson<T>(key: string): T | null {

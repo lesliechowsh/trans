@@ -185,7 +185,7 @@ export function SettingsSheet() {
 
           <SettingRow
             title="发送图片前自动压缩"
-            description="自动缩小较大图片，传得更快更稳。"
+            description="默认关闭（始终保留原图无损）。开启后将自动缩小图片并降低画质以加快传输。"
           >
             <Switch
               checked={settings.autoCompress}

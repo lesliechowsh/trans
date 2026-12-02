@@ -20,6 +20,7 @@ import {
   X,
 } from "lucide-react";
 import clsx from "clsx";
+import { defaultDecisionEngine } from "../../core/decision";
 import type { BundleFileInput } from "../../core/pipeline";
 import * as engine from "../engine";
 import {
@@ -38,13 +39,10 @@ import type {
 } from "../types";
 import { useObjectUrl } from "../useObjectUrl";
 import {
-  ACOUSTIC_AUTO_BYTES,
-  ACOUSTIC_MAX_BYTES,
-  MAX_IMAGE_SOURCE_BYTES,
-  MAX_MESSAGE_BYTES,
   bytesToBlob,
   estimateOpticalSeconds,
   formatBytes,
+  formatDuration,
   kindLabel,
   subkindLabel,
 } from "../util";
@@ -68,6 +66,7 @@ interface SelectedBinaryDraft {
   readonly fastImage?: ImageVariant;
   readonly originalImage?: ImageVariant;
   readonly originalTooLarge?: boolean;
+  readonly lossyConfirmed?: boolean;
   readonly data?: Uint8Array;
   readonly files?: readonly BundleFileInput[];
 }
@@ -221,21 +220,27 @@ export function SendView() {
   }, [binaryDraft, textBytes]);
 
   const isEncrypted = encryptOpen && passphrase.length > 0;
-  const isPlainUnencrypted = binaryDraft === null && !isEncrypted;
-  const acousticTooLarge = isPlainUnencrypted
-    ? textBytes > ACOUSTIC_MAX_BYTES
-    : estimatedBytes + 96 > ACOUSTIC_MAX_BYTES;
+  const composerDecision = useMemo(
+    () =>
+      defaultDecisionEngine.decide({
+        kind: binaryDraft?.kind ?? "text",
+        rawBytes: binaryDraft ? (binaryDraft.originalSize ?? binaryDraft.size) : textBytes,
+        name: binaryDraft?.name,
+        mime: binaryDraft?.mime,
+        bytes: binaryDraft?.data?.subarray(0, 64),
+        encrypted: isEncrypted,
+        preferredChannel: sendChannel,
+        viewportWidthPx: typeof window !== "undefined" ? window.innerWidth : undefined,
+        autoCompressLossy: settings.autoCompress,
+        userImageMode: binaryDraft?.imageMode,
+        lossyConfirmed: binaryDraft?.lossyConfirmed,
+      }),
+    [binaryDraft, textBytes, isEncrypted, sendChannel, settings.autoCompress],
+  );
 
-  // Automatically pick Sound for short plain text (<= 120 B), QR for longer text/images/files.
-  const selectedTransport: TransportKind = useMemo(() => {
-    if (activeTransport) return activeTransport;
-    if (acousticTooLarge) return "optical";
-    if (sendChannel === "acoustic") return "acoustic";
-    if (sendChannel === "optical") return "optical";
-    if (!isPlainUnencrypted) return "optical";
-    if (textBytes > ACOUSTIC_AUTO_BYTES) return "optical";
-    return "acoustic";
-  }, [activeTransport, acousticTooLarge, sendChannel, isPlainUnencrypted, textBytes]);
+  const acousticTooLarge = !composerDecision.transport.acousticAllowed;
+  const selectedTransport: TransportKind = activeTransport ?? composerDecision.transport.selected;
+  const needsLossyConfirm = binaryDraft !== null && !composerDecision.lossy.allowSend;
 
   const stopActive = useCallback(() => {
     const hadAcoustic = acousticCtrlRef.current !== null;
@@ -378,9 +383,17 @@ export function SendView() {
       if (files.length === 0) return;
 
       const totalRaw = files.reduce((acc, f) => acc + f.size, 0);
-      if (totalRaw > MAX_MESSAGE_BYTES * 2 && files.length > 1) {
-        pushToast("多文件总大小过大，请控制在 4 MB 以内", "error");
-        return;
+      if (files.length > 1) {
+        const bundlePolicy = defaultDecisionEngine.decideLossyPolicy({
+          kind: "bundle",
+          rawBytes: totalRaw,
+          name: "sonicdrop-bundle.zip",
+          mime: "application/zip",
+        });
+        if (!bundlePolicy.allowSend) {
+          pushToast("多文件总大小过大，请控制在 4 MB 以内", "error");
+          return;
+        }
       }
 
       stopActive();
@@ -389,18 +402,45 @@ export function SendView() {
       try {
         if (files.length === 1) {
           const file = files[0]!;
-          const isImage = file.type.startsWith("image/");
-          if (isImage) {
-            if (file.size > MAX_IMAGE_SOURCE_BYTES) {
-              pushToast("图片超过 25 MB 上限，暂不支持发送", "error");
-              return;
+          const initialKind = file.type.startsWith("image/") ? "image" : "file";
+          let headerBytes: Uint8Array | undefined;
+          if (file.size > 0 && typeof file.slice === "function") {
+            const slice = file.slice(0, Math.min(256, file.size));
+            if (typeof slice.arrayBuffer === "function") {
+              headerBytes = await slice
+                .arrayBuffer()
+                .then((buf) => new Uint8Array(buf))
+                .catch(() => undefined);
             }
-            const originalTooLarge = file.size > MAX_MESSAGE_BYTES;
+          }
+          const ingestDecision = defaultDecisionEngine.decide({
+            kind: initialKind,
+            rawBytes: file.size,
+            name: file.name,
+            mime: file.type || undefined,
+            bytes: headerBytes,
+            autoCompressLossy: settings.autoCompress,
+          });
+
+          if (ingestDecision.lossy.status === "rejected") {
+            pushToast(
+              ingestDecision.format.isRasterImage
+                ? "图片超过 25 MB 上限，暂不支持发送"
+                : "文件超过 4 MB 上限，暂不支持发送",
+              "error",
+            );
+            return;
+          }
+
+          if (ingestDecision.format.isRasterImage) {
+            const originalTooLarge = !ingestDecision.lossy.originalAllowed;
             const [compressed, rawOriginal] = await Promise.all([
               engine.compressImageFile(file),
-              originalTooLarge ? Promise.resolve(null) : file.arrayBuffer().then((buf) => new Uint8Array(buf)),
+              originalTooLarge
+                ? Promise.resolve(null)
+                : file.arrayBuffer().then((buf) => new Uint8Array(buf)),
             ]);
-            if (compressed.size > MAX_MESSAGE_BYTES) {
+            if (compressed.size > defaultDecisionEngine.thresholds.maxMessageBytes) {
               pushToast("压缩后仍超过 4 MB 上限，请换一张更小的图片", "error");
               return;
             }
@@ -414,12 +454,13 @@ export function SendView() {
               ? {
                   data: rawOriginal,
                   name: file.name,
-                  mime: file.type || "application/octet-stream",
+                  mime: file.type || ingestDecision.format.mime || "application/octet-stream",
                   size: rawOriginal.byteLength,
                 }
               : undefined;
-            const useFast = settings.autoCompress || originalTooLarge || !originalVariant;
+            const useFast = ingestDecision.lossy.defaultMode === "fast" || !originalVariant;
             const active = useFast ? fastVariant : originalVariant;
+            const lossyConfirmed = !ingestDecision.lossy.requiresExplicitConfirm && useFast;
             setBinaryDraft({
               kind: "image",
               name: active.name,
@@ -431,18 +472,15 @@ export function SendView() {
               fastImage: fastVariant,
               originalImage: originalVariant,
               originalTooLarge,
+              lossyConfirmed,
               data: active.data,
             });
           } else {
-            if (file.size > MAX_MESSAGE_BYTES) {
-              pushToast("文件超过 4 MB 上限，暂不支持发送", "error");
-              return;
-            }
             const data = new Uint8Array(await file.arrayBuffer());
             setBinaryDraft({
-              kind: "file",
+              kind: ingestDecision.format.category === "svg" ? "image" : "file",
               name: file.name,
-              mime: file.type || "application/octet-stream",
+              mime: file.type || ingestDecision.format.mime || "application/octet-stream",
               size: data.byteLength,
               data,
             });
@@ -515,6 +553,10 @@ export function SendView() {
     async (overrideText?: string) => {
       const effectiveText = overrideText !== undefined ? overrideText : draftText;
       const hasBinary = overrideText === undefined && binaryDraft !== null;
+      if (hasBinary && !composerDecision.lossy.allowSend) {
+        pushToast("请先确认改为压缩图发送", "info");
+        return;
+      }
       if (!hasBinary && !effectiveText.trim()) {
         pushToast("请先输入文字、粘贴剪贴板或选择文件", "info");
         return;
@@ -574,28 +616,23 @@ export function SendView() {
         }
         setPrepared(nextPrepared);
 
-        const isPlainSend = !hasBinary && !(encryptOpen && passphrase.length > 0);
-        const effectiveBytes = hasBinary
-          ? (binaryDraft?.size ?? 0)
-          : new TextEncoder().encode(effectiveText).byteLength;
-        const target: TransportKind =
-          sendChannel === "auto"
-            ? isPlainSend && effectiveBytes <= ACOUSTIC_AUTO_BYTES
-              ? "acoustic"
-              : "optical"
-            : sendChannel;
+        const postPackTransport = defaultDecisionEngine.decideTransport({
+          kind: nextPrepared.metadata.kind,
+          rawBytes: nextPrepared.metadata.originalBytes,
+          wireBytes: nextPrepared.metadata.compressedBytes,
+          name: nextPrepared.metadata.name,
+          mime: nextPrepared.metadata.mime,
+          encrypted: nextPrepared.metadata.encrypted,
+          preferredChannel: sendChannel,
+          viewportWidthPx: typeof window !== "undefined" ? window.innerWidth : undefined,
+        });
 
-        if (target === "acoustic") {
-          const canAcoustic =
-            nextPrepared.advice.acousticAllowed ||
-            (isPlainSend && effectiveBytes <= ACOUSTIC_MAX_BYTES);
-          if (!canAcoustic) {
-            pushToast("内容较大，已自动使用扫码传", "info");
-            setSendChannel("optical");
-            await launchOptical(nextPrepared);
-          } else {
-            await launchAcoustic(nextPrepared);
-          }
+        if (sendChannel === "acoustic" && !postPackTransport.acousticAllowed) {
+          pushToast("内容较大，已自动使用扫码传", "info");
+          setSendChannel("optical");
+          await launchOptical(nextPrepared);
+        } else if (postPackTransport.selected === "acoustic") {
+          await launchAcoustic(nextPrepared);
         } else {
           await launchOptical(nextPrepared);
         }
@@ -609,6 +646,7 @@ export function SendView() {
     },
     [
       binaryDraft,
+      composerDecision.lossy.allowSend,
       draftText,
       encryptOpen,
       launchAcoustic,
@@ -697,11 +735,33 @@ export function SendView() {
       return {
         ...prev,
         imageMode: mode,
+        lossyConfirmed: mode === "fast" ? true : prev.lossyConfirmed,
         name: target.name,
         mime: target.mime,
         size: target.size,
         data: target.data,
         compressedImage: mode === "fast" && prev.originalSize !== undefined && target.size < prev.originalSize,
+      };
+    });
+    if (prepared) {
+      engine.forgetPayload(prepared);
+      setPrepared(null);
+    }
+  };
+
+  const confirmLossyImage = () => {
+    setBinaryDraft((prev) => {
+      if (!prev || prev.kind !== "image" || !prev.fastImage) return prev;
+      return {
+        ...prev,
+        imageMode: "fast",
+        lossyConfirmed: true,
+        name: prev.fastImage.name,
+        mime: prev.fastImage.mime,
+        size: prev.fastImage.size,
+        data: prev.fastImage.data,
+        compressedImage:
+          prev.originalSize !== undefined && prev.fastImage.size < prev.originalSize,
       };
     });
     if (prepared) {
@@ -842,8 +902,8 @@ export function SendView() {
                     binaryDraft.imageMode === "fast" &&
                     binaryDraft.originalSize &&
                     binaryDraft.size < binaryDraft.originalSize
-                      ? `${formatBytes(binaryDraft.originalSize)} → ${formatBytes(binaryDraft.size)} · 约 ${estimateOpticalSeconds(binaryDraft.size)} 秒`
-                      : `${kindLabel(binaryDraft.kind)} · ${formatBytes(binaryDraft.size)} · 约 ${estimateOpticalSeconds(binaryDraft.size)} 秒`}
+                      ? `${formatBytes(binaryDraft.originalSize)} → ${formatBytes(binaryDraft.size)} · 约 ${formatDuration(estimateOpticalSeconds(binaryDraft.size))}`
+                      : `${kindLabel(binaryDraft.kind)} · ${formatBytes(binaryDraft.size)} · 约 ${formatDuration(estimateOpticalSeconds(binaryDraft.size))}`}
                   </p>
                 </div>
                 <button
@@ -857,50 +917,96 @@ export function SendView() {
               </div>
 
               {binaryDraft.kind === "image" && binaryDraft.fastImage ? (
-                <div className="flex flex-col gap-1.5">
+                binaryDraft.originalTooLarge ? (
                   <div
-                    role="radiogroup"
-                    aria-label="图片清晰度"
-                    className="grid grid-cols-2 gap-1.5 rounded-xl border border-white/8 bg-[#050e1a]/55 p-1"
+                    data-testid="lossy-confirm-banner"
+                    className={clsx(
+                      "flex flex-col gap-2.5 rounded-xl border px-3 py-2.5 text-xs leading-relaxed",
+                      binaryDraft.lossyConfirmed
+                        ? "border-emerald-400/30 bg-emerald-400/10 text-emerald-200"
+                        : "border-amber-400/35 bg-amber-400/10 text-amber-100",
+                    )}
                   >
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={binaryDraft.imageMode !== "original"}
-                      data-testid="img-mode-fast"
-                      onClick={() => handleImageModePick("fast")}
-                      className={clsx(
-                        "rounded-lg py-1.5 text-xs font-medium transition",
-                        binaryDraft.imageMode !== "original"
-                          ? "bg-sonic/18 text-sonic-soft ring-1 ring-sonic/45"
-                          : "text-muted hover:bg-white/5 hover:text-ink",
-                      )}
-                    >
-                      高清极速
-                    </button>
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={binaryDraft.imageMode === "original"}
-                      data-testid="img-mode-original"
-                      disabled={Boolean(binaryDraft.originalTooLarge || !binaryDraft.originalImage)}
-                      onClick={() => handleImageModePick("original")}
-                      className={clsx(
-                        "rounded-lg py-1.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-45",
-                        binaryDraft.imageMode === "original"
-                          ? "bg-beacon/20 text-beacon ring-1 ring-beacon/45"
-                          : "text-muted hover:bg-white/5 hover:text-ink",
-                      )}
-                    >
-                      原图
-                    </button>
+                    {binaryDraft.lossyConfirmed ? (
+                      <p data-testid="lossy-notice">
+                        已确认使用压缩图发送（有损 · 约 {formatBytes(binaryDraft.fastImage.size)}，约{" "}
+                        {formatDuration(estimateOpticalSeconds(binaryDraft.fastImage.size))}）
+                      </p>
+                    ) : (
+                      <>
+                        <p>
+                          原图（{formatBytes(binaryDraft.originalSize ?? 0)}）超过单次 4 MB 上限，无法原样传输。可改为压缩图发送（约{" "}
+                          {formatBytes(binaryDraft.fastImage.size)}，会缩小尺寸并降低画质）。
+                        </p>
+                        <button
+                          type="button"
+                          data-testid="btn-confirm-lossy"
+                          onClick={confirmLossyImage}
+                          className="btn-secondary w-full border-amber-300/40 bg-amber-400/15 py-2 text-xs font-semibold text-amber-100 hover:bg-amber-400/25"
+                        >
+                          确认改为压缩图发送
+                        </button>
+                      </>
+                    )}
                   </div>
-                  {binaryDraft.originalTooLarge ? (
-                    <p className="text-[11px] text-amber-200/90">
-                      原图超过 4 MB，已自动使用高清极速
-                    </p>
-                  ) : null}
-                </div>
+                ) : (
+                  <div className="flex flex-col gap-2">
+                    <div
+                      role="radiogroup"
+                      aria-label="图片发送方式"
+                      className="grid grid-cols-2 gap-1.5 rounded-xl border border-white/8 bg-[#050e1a]/55 p-1"
+                    >
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={binaryDraft.imageMode === "original"}
+                        data-testid="img-mode-original"
+                        onClick={() => handleImageModePick("original")}
+                        className={clsx(
+                          "flex flex-col items-center rounded-lg px-2 py-1.5 text-xs font-medium transition",
+                          binaryDraft.imageMode === "original"
+                            ? "bg-beacon/20 text-beacon ring-1 ring-beacon/45"
+                            : "text-muted hover:bg-white/5 hover:text-ink",
+                        )}
+                      >
+                        <span>原图（无损）</span>
+                        <span className="mt-0.5 text-[10px] font-normal tabular opacity-80">
+                          {formatBytes(binaryDraft.originalSize ?? binaryDraft.size)} · 约{" "}
+                          {formatDuration(
+                            estimateOpticalSeconds(binaryDraft.originalSize ?? binaryDraft.size),
+                          )}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={binaryDraft.imageMode === "fast"}
+                        data-testid="img-mode-fast"
+                        onClick={() => handleImageModePick("fast")}
+                        className={clsx(
+                          "flex flex-col items-center rounded-lg px-2 py-1.5 text-xs font-medium transition",
+                          binaryDraft.imageMode === "fast"
+                            ? "bg-amber-400/18 text-amber-200 ring-1 ring-amber-400/45"
+                            : "text-muted hover:bg-white/5 hover:text-ink",
+                        )}
+                      >
+                        <span>压缩加速（会降画质）</span>
+                        <span className="mt-0.5 text-[10px] font-normal tabular opacity-80">
+                          → {formatBytes(binaryDraft.fastImage.size)} · 约{" "}
+                          {formatDuration(estimateOpticalSeconds(binaryDraft.fastImage.size))}
+                        </span>
+                      </button>
+                    </div>
+                    {binaryDraft.imageMode === "fast" ? (
+                      <p
+                        data-testid="lossy-notice"
+                        className="rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-1.5 text-[11px] text-amber-100"
+                      >
+                        已选压缩加速：将缩小尺寸并降低画质以加快传输
+                      </p>
+                    ) : null}
+                  </div>
+                )
               ) : null}
             </div>
           ) : (
@@ -1056,7 +1162,7 @@ export function SendView() {
               type="button"
               data-testid="btn-send"
               onClick={() => void startSend()}
-              disabled={preparing || (!draftText.trim() && !binaryDraft)}
+              disabled={preparing || needsLossyConfirm || (!draftText.trim() && !binaryDraft)}
               className="btn-primary h-12 flex-1 px-5 text-sm"
             >
               {preparing ? (

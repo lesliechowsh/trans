@@ -183,6 +183,11 @@ describe("SonicDrop minimalist 2-tab shell", () => {
     expect(document.body.textContent ?? "").not.toMatch(BANNED_JARGON_RE);
   });
 
+  it("defaults autoCompress to false (100% lossless original by default)", () => {
+    expect(useAppStore.getState().settings.autoCompress).toBe(false);
+    expect(useAppStore.getState().settings.autoCopy).toBe(false);
+  });
+
   it("displays 离线可用 pill in header when browser goes offline", async () => {
     render(<App />);
     expect(screen.queryByTestId("offline-badge")).toBeNull();

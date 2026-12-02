@@ -23,7 +23,7 @@ import {
   utf8DecodeStrict,
   utf8Encode,
 } from "../../../src/core/protocol";
-import type { PayloadKind } from "../../../src/core/protocol/types";
+import type { CompressionCodec, PayloadKind } from "../../../src/core/protocol/types";
 
 describe("protocol/codec helpers", () => {
   it("encodes/decodes UTF-8, hashes SHA-256, and compares bytes in constant time", () => {
@@ -47,13 +47,16 @@ describe("protocol/codec helpers", () => {
 describe("pipeline/envelope", () => {
   it("encodes, inspects, and decodes all kinds and flags with exact binary layout", () => {
     const kinds: PayloadKind[] = ["text", "image", "file", "bundle"];
+    const compressions: CompressionCodec[] = ["none", "deflate", "brotli", "jxl-jpeg"];
+    const expectedCompBits = [0x00, 0x01, 0x10, 0x20];
     for (let i = 0; i < kinds.length; i++) {
       const kind = kinds[i]!;
+      const compression = compressions[i]!;
       const body = new Uint8Array([1, 2, 3, i]);
       const digest = sha256Bytes(body);
       const wire = encodeEnvelope({
         kind,
-        compression: i % 2 === 0 ? "none" : "deflate",
+        compression,
         encrypted: i >= 2,
         header: {
           n: i === 0 ? undefined : `item-${i}.bin`,
@@ -72,13 +75,13 @@ describe("pipeline/envelope", () => {
       expect(wire[2]).toBe(ENVELOPE_MAGIC_2);
       expect(wire[3]).toBe(ENVELOPE_VERSION);
 
-      const expectedFlags = (i % 2 === 1 ? 0x01 : 0) | (i >= 2 ? 0x02 : 0) | (i << 2);
+      const expectedFlags = expectedCompBits[i]! | (i >= 2 ? 0x02 : 0) | (i << 2);
       expect(wire[4]).toBe(expectedFlags);
 
       const decoded = decodeEnvelope(wire);
       expect(decoded.version).toBe(1);
       expect(decoded.kind).toBe(kind);
-      expect(decoded.compression).toBe(i % 2 === 0 ? "none" : "deflate");
+      expect(decoded.compression).toBe(compression);
       expect(decoded.encrypted).toBe(i >= 2);
       expect(decoded.needsPassphrase).toBe(i >= 2);
       expect(decoded.body).toEqual(body);
@@ -173,7 +176,10 @@ describe("pipeline/envelope", () => {
     expect(() => decodeEnvelope(new Uint8Array(ENVELOPE_MIN_BYTES - 1))).toThrow(EnvelopeError);
     expect(() => decodeEnvelope(mutate((b) => (b[0] = 0x00)))).toThrow(EnvelopeError);
     expect(() => decodeEnvelope(mutate((b) => (b[3] = 0x02)))).toThrow(EnvelopeError);
-    expect(() => decodeEnvelope(mutate((b) => (b[4] = 0x10)))).toThrow(EnvelopeError);
+    expect(() => decodeEnvelope(mutate((b) => (b[4] = 0x40)))).toThrow(EnvelopeError);
+    expect(() => decodeEnvelope(mutate((b) => (b[4] = 0x80)))).toThrow(EnvelopeError);
+    expect(() => decodeEnvelope(mutate((b) => (b[4] = 0x11)))).toThrow(EnvelopeError);
+    expect(() => decodeEnvelope(mutate((b) => (b[4] = 0x30)))).toThrow(EnvelopeError);
     // Header length larger than remaining buffer.
     expect(() =>
       decodeEnvelope(
@@ -217,7 +223,7 @@ describe("pipeline/envelope", () => {
     fc.assert(
       fc.property(
         fc.constantFrom<PayloadKind>("text", "image", "file", "bundle"),
-        fc.constantFrom<"none" | "deflate">("none", "deflate"),
+        fc.constantFrom<CompressionCodec>("none", "deflate", "brotli", "jxl-jpeg"),
         fc.boolean(),
         fc.uint8Array({ maxLength: 512 }),
         fc.option(fc.string({ maxLength: 64 }), { nil: undefined }),

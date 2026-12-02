@@ -39,19 +39,17 @@ import {
   FountainMessage,
   ensureRaptorQ,
 } from "../core/fountain";
+import { defaultDecisionEngine } from "../core/decision";
 import {
   OPTICAL_DENSITIES,
   decodeOpticalText,
   encodeOpticalText,
   generateQrMatrix,
-  recommendOpticalDensity,
   renderQrMatrixToRgba,
 } from "../core/optical";
 import {
-  ACOUSTIC_HARD_CAP_BYTES,
   PassphraseRequiredError,
   WrongPassphraseError,
-  adviseTransport,
   detectTextSubkind,
   inspectEnvelope,
   packPayload,
@@ -213,9 +211,22 @@ export function primeAudio(): void {
   primeAudioContext();
 }
 
-/** Lightweight transport recommendation preview for live composer feedback. */
+/** Lightweight transport recommendation preview backed by the unified decision engine. */
 export function previewTransportAdvice(bytes: number, kind: PayloadKind): TransportAdvice {
-  return adviseTransport(Math.max(0, bytes), kind);
+  const safeBytes = Math.max(0, bytes);
+  const plan = defaultDecisionEngine.decideTransport({
+    kind,
+    rawBytes: safeBytes,
+    wireBytes: safeBytes,
+  });
+  return {
+    recommended: plan.recommended,
+    reason: plan.reason,
+    acousticEtaSec: plan.acousticEtaSec,
+    opticalEtaSec: plan.opticalEtaSec,
+    acousticAllowed: plan.acousticAllowed,
+    acousticHardCapBytes: plan.acousticHardCapBytes,
+  };
 }
 
 /** Classify text into URL / OTP / JSON / Code / Plain Text for smart UX chips. */
@@ -574,7 +585,7 @@ export async function startAcousticSend(
 
   // Zero-fragmentation self-contained 64 B chunk + XOR parity schedule for longer/encrypted payloads.
   if (frameInputs.length === 0) {
-    if (packed.bytes.length > ACOUSTIC_HARD_CAP_BYTES) {
+    if (packed.bytes.length > defaultDecisionEngine.thresholds.acousticHardCapBytes) {
       throw new Error("内容较大，请切换为「扫码传」发送。");
     }
     const chunks = encodeAcousticChunks(packed.bytes);
@@ -1053,7 +1064,17 @@ export async function startOpticalSend(
 ): Promise<OpticalSendController> {
   const packed = lookupPayload(prepared);
   const viewportWidthPx = typeof window !== "undefined" ? window.innerWidth : undefined;
-  const density = recommendOpticalDensity(packed.bytes.length, viewportWidthPx);
+  const transportPlan = defaultDecisionEngine.decideTransport({
+    kind: packed.metadata.kind,
+    rawBytes: packed.metadata.originalBytes,
+    wireBytes: packed.bytes.length,
+    name: packed.metadata.name,
+    mime: packed.metadata.mime,
+    encrypted: packed.metadata.encrypted,
+    preferredChannel: "optical",
+    viewportWidthPx,
+  });
+  const density = transportPlan.opticalDensity;
   const preset = OPTICAL_DENSITIES[density];
   const frames = await buildOpticalFramesOffThread(packed, density, 6);
 

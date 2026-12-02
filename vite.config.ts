@@ -78,9 +78,9 @@ export default defineConfig({
         },
       },
       workbox: {
-        globPatterns: ["**/*.{js,css,html,png,svg,woff2,wasm}"],
-        // Self-hosted WASM modules (raptorq, zxing-wasm, ggwave) must be
-        // precached so offline reloads decode immediately.
+        globPatterns: ["**/*.{js,mjs,css,html,png,svg,woff2,wasm}"],
+        // Self-hosted WASM modules (raptorq, zxing-wasm, ggwave, brotli-wasm, jpegxl)
+        // must be precached so offline reloads decode immediately.
         globIgnores: ["**/workbox-*.js", "**/sw.js"],
         maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
         navigateFallback: "/index.html",
@@ -90,7 +90,7 @@ export default defineConfig({
   ],
   optimizeDeps: {
     include: ["@vpalmisano/ggwave"],
-    exclude: ["zxing-wasm", "raptorq"],
+    exclude: ["zxing-wasm", "raptorq", "brotli-wasm", "jpegxl"],
   },
   worker: {
     format: "es",
