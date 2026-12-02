@@ -32,7 +32,7 @@ function HistoryRow({ item }: { item: HistoryItem }) {
     const url = URL.createObjectURL(item.blob);
     const anchor = document.createElement("a");
     anchor.href = url;
-    anchor.download = safeFileName(item.name || `sonicdrop.${extensionForMime(item.mime)}`);
+    anchor.download = safeFileName(item.name || `trans.${extensionForMime(item.mime)}`);
     document.body.appendChild(anchor);
     anchor.click();
     anchor.remove();

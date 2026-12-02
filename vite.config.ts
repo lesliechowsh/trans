@@ -40,7 +40,17 @@ function stripZxingCdnPlugin(): Plugin {
   };
 }
 
+function normalizeBasePath(raw?: string): string {
+  const trimmed = raw?.trim() ?? "";
+  if (trimmed === "" || trimmed === "/") return "/";
+  const withLeading = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+  return withLeading.endsWith("/") ? withLeading : `${withLeading}/`;
+}
+
+const basePath = normalizeBasePath(process.env.VITE_BASE_PATH);
+
 export default defineConfig({
+  base: basePath,
   plugins: [
     stripZxingCdnPlugin(),
     react(),
@@ -50,8 +60,8 @@ export default defineConfig({
       registerType: "autoUpdate",
       includeManifestIcons: false,
       manifest: {
-        id: "/",
-        name: "声传 SonicDrop",
+        id: basePath,
+        name: "声传 Trans",
         short_name: "声传",
         description: "用无声超声波与光码在手机和电脑之间传剪贴板、文件与图片",
         lang: "zh-CN",
@@ -60,15 +70,15 @@ export default defineConfig({
         background_color: "#07111f",
         display: "standalone",
         orientation: "any",
-        scope: "/",
-        start_url: "/",
+        scope: basePath,
+        start_url: basePath,
         icons: [
-          { src: "/icons/icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" },
-          { src: "/icons/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any" },
-          { src: "/icons/icon-maskable-512.png", sizes: "512x512", type: "image/png", purpose: "maskable" },
+          { src: "icons/icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" },
+          { src: "icons/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any" },
+          { src: "icons/icon-maskable-512.png", sizes: "512x512", type: "image/png", purpose: "maskable" },
         ],
         share_target: {
-          action: "/",
+          action: basePath,
           method: "GET",
           params: {
             title: "title",
@@ -83,7 +93,7 @@ export default defineConfig({
         // must be precached so offline reloads decode immediately.
         globIgnores: ["**/workbox-*.js", "**/sw.js"],
         maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
-        navigateFallback: "/index.html",
+        navigateFallback: `${basePath}index.html`,
       },
       devOptions: { enabled: false },
     }),

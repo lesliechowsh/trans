@@ -1,16 +1,16 @@
 {
-  "name": "sonicdrop",
+  "name": "trans",
   "private": true,
   "version": "0.1.0",
   "license": "MIT",
-  "description": "SonicDrop — offline-first PWA to transfer clipboard text, images, and files air-gapped over inaudible ultrasound or high-speed fountain QR",
+  "description": "Trans (声传) — offline-first PWA to transfer clipboard text, images, and files air-gapped over inaudible ultrasound or high-speed fountain QR",
   "repository": {
     "type": "git",
-    "url": "https://github.com/lesliechowsh/sonicdrop.git"
+    "url": "https://github.com/lesliechowsh/trans.git"
   },
-  "homepage": "https://github.com/lesliechowsh/sonicdrop#readme",
+  "homepage": "https://lesliechowsh.github.io/trans/",
   "bugs": {
-    "url": "https://github.com/lesliechowsh/sonicdrop/issues"
+    "url": "https://github.com/lesliechowsh/trans/issues"
   },
   "keywords": [
     "pwa",

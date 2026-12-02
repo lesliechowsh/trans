@@ -2,7 +2,7 @@
 
 ## Architecture & Privacy Guarantees
 
-SonicDrop is designed as a purely local, offline-first web application:
+Trans is designed as a purely local, offline-first web application:
 
 - **Zero network / zero cloud**: Application logic makes zero outbound `fetch`, `XHR`, `WebSocket`, `EventSource`, or beacon requests. No backend servers, accounts, analytics, or third-party CDNs are used.
 - **Optional end-to-end encryption**: Sensitive payloads can be protected with a sender-chosen passphrase using WebCrypto **PBKDF2-SHA256** key derivation and **AES-256-GCM** authenticated encryption inside the `SD3` envelope.
@@ -22,6 +22,6 @@ If you discover a security issue (such as a cryptographic flaw, decompression by
 
 Instead, report it privately via GitHub Security Advisories:
 
-- <https://github.com/lesliechowsh/sonicdrop/security/advisories/new>
+- <https://github.com/lesliechowsh/trans/security/advisories/new>
 
 Please include a clear description, reproduction steps, and affected commit or file paths.

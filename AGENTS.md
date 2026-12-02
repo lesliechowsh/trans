@@ -1,4 +1,4 @@
-# AGENTS.md — SonicDrop 2.0 Engineering Discipline
+# AGENTS.md — Trans (声传) Engineering Discipline
 
 This file codifies **non-automatable engineering judgment and architectural invariants** for agents working in this repository. Rules that can be enforced mechanically live in code (`scripts/verify.mjs` and its 10 gates) — do not duplicate linter/formatter basics here.
 

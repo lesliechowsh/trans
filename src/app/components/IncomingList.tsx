@@ -103,7 +103,7 @@ function IncomingCard({ item }: { item: ReceivedItem }) {
 
   const saveBlob = () => {
     if (!item.blob) return;
-    const fallbackName = `sonicdrop.${extensionForMime(item.mime)}`;
+    const fallbackName = `trans.${extensionForMime(item.mime)}`;
     triggerDownload(item.blob, item.name || fallbackName);
   };
 

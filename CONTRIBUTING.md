@@ -1,10 +1,10 @@
-# Contributing to SonicDrop
+# Contributing to Trans (声传)
 
-Thank you for your interest in contributing to SonicDrop!
+Thank you for your interest in contributing to Trans!
 
 ## Development Setup
 
-SonicDrop uses [Bun](https://bun.sh/) (`>= 1.2`) and TypeScript (`strict: true`, zero `any`).
+Trans uses [Bun](https://bun.sh/) (`>= 1.2`) and TypeScript (`strict: true`, zero `any`).
 
 ```bash
 bun install

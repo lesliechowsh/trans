@@ -1,6 +1,8 @@
-# SonicDrop 2.0
+# Trans (声传)
 
 [简体中文](./README.md) | English
+
+**Live App (GitHub Pages HTTPS · Installable Offline PWA)**: <https://lesliechowsh.github.io/trans/>
 
 Transfer **clipboard text, images, files, and multi-file bundles** between phone and computer — **zero network, zero login, zero cloud servers, pure offline-first PWA**.
 
@@ -33,7 +35,7 @@ bun run bench:compression  # Reproducible 17-format lossless compression & SHA-2
 
 ## How It Works
 
-1. Open SonicDrop on both devices (installable as a desktop/mobile PWA for completely offline use).
+1. Open Trans on both devices (use the hosted [GitHub Pages app](https://lesliechowsh.github.io/trans/) or self-host `dist/` on HTTPS; installable as a desktop/mobile PWA for completely offline use).
 2. **Send tab**: Paste clipboard text, drag-and-drop or pick images, files, or multiple files, and optionally set an encryption passphrase. The decision engine picks the optimal channel:
    - **≤ 120 B**: Recommends **Sound** (hands-free).
    - **121 B – 512 B**: Recommends **Scan / Optical** (Sound remains available).
@@ -57,7 +59,7 @@ bun run bench:compression  # Reproducible 17-format lossless compression & SHA-2
 | Optical · Balanced (1–32 KB / mobile) | MTU 640 B · 12 fps · Base45 | ~6.5 KB/s | Long text, code, fast-mode images |
 | Optical · Turbo (> 32 KB wide screen) | MTU 1096 B · 12 fps · Base45 | ~11.2 KB/s | Large images, files, multi-file ZIP bundles |
 
-- **Hardware limits**: Ultrasonic compressed payloads have a hard **512 B** cap. Devices with aggressive voice-processing DSP (such as iOS Safari VPIO or macOS Voice Isolation) low-pass audio around 12–16 kHz; SonicDrop detects this and offers a one-tap switch to Optical QR.
+- **Hardware limits**: Ultrasonic compressed payloads have a hard **512 B** cap. Devices with aggressive voice-processing DSP (such as iOS Safari VPIO or macOS Voice Isolation) low-pass audio around 12–16 kHz; Trans detects this and offers a one-tap switch to Optical QR.
 - **Near-field broadcast & privacy**: Sound and QR are broadcast media in physical proximity. Enable built-in **AES-256-GCM passphrase encryption** for sensitive data. Auto-copy is off by default.
 
 ---

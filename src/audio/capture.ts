@@ -160,7 +160,8 @@ export class MicCapture {
         video: false,
       });
 
-      await ctx.audioWorklet.addModule(this.options.workletUrl ?? "/pcm-tap.worklet.js");
+      const defaultWorkletUrl = `${import.meta.env?.BASE_URL ?? "/"}pcm-tap.worklet.js`;
+      await ctx.audioWorklet.addModule(this.options.workletUrl ?? defaultWorkletUrl);
 
       sourceNode = ctx.createMediaStreamSource(stream);
       analyserNode = ctx.createAnalyser();

@@ -1,6 +1,8 @@
-# 声传 · SonicDrop 2.0
+# 声传 · Trans
 
 [English](./README.en.md) | 简体中文
+
+**在线即用（GitHub Pages 纯静态 HTTPS · 可直接装成离线 PWA）**：<https://lesliechowsh.github.io/trans/>
 
 在手机与电脑之间互传 **剪贴板文字、图片、文件、多文件打包** —— **不联网、不登录、无服务器、纯离线 PWA**。
 
@@ -32,7 +34,7 @@ bun run bench:compression  # 可复现的无损压缩算法基准测试（fflate
 
 ## 使用方式
 
-1. 两台设备均用浏览器打开 SonicDrop（可安装为桌面/手机 PWA，离线可用）。
+1. 两台设备均用浏览器打开 Trans（可直接访问 [lesliechowsh.github.io/trans](https://lesliechowsh.github.io/trans/) 或本地自部署，支持安装为桌面/手机 PWA 离线使用）。
 2. **发送（发送标签页）**：粘贴剪贴板、拖拽或选择图片/单个文件/多个文件，可选设置提取密码。系统自动选择最优通道：
    - **≤ 120 B**：默认推荐 **声音传**（无需对准摄像头，免手操作）。
    - **121 B – 512 B**：默认推荐 **扫码传**（也可手动切换声音传）。

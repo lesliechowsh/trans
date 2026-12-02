@@ -15,7 +15,7 @@ export function clamp(value: number, min: number, max: number): number {
  * Defense-in-depth for a sender-controlled download name: strip path segments,
  * control characters and reserved characters, cap the length, and keep a fallback.
  */
-export function safeFileName(name: string, fallback = "sonicdrop-download"): string {
+export function safeFileName(name: string, fallback = "trans-download"): string {
   const base = name.split(/[\\/]/).pop() ?? "";
   const noControls = Array.from(base)
     .filter((char) => {

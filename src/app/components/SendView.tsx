@@ -387,7 +387,7 @@ export function SendView() {
         const bundlePolicy = defaultDecisionEngine.decideLossyPolicy({
           kind: "bundle",
           rawBytes: totalRaw,
-          name: "sonicdrop-bundle.zip",
+          name: "trans-bundle.zip",
           mime: "application/zip",
         });
         if (!bundlePolicy.allowSend) {
@@ -577,7 +577,7 @@ export function SendView() {
         if (hasBinary && binaryDraft) {
           if (binaryDraft.kind === "bundle" && binaryDraft.files) {
             nextPrepared = await engine.preparePayload(
-              { kind: "bundle", files: binaryDraft.files, name: "sonicdrop-bundle.zip" },
+              { kind: "bundle", files: binaryDraft.files, name: "trans-bundle.zip" },
               packOpts,
             );
           } else if (binaryDraft.kind === "image" && binaryDraft.data) {

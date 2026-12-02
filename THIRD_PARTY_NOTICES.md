@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-SonicDrop bundles and depends on the following open-source runtime packages (verified from installed package manifests):
+Trans bundles and depends on the following open-source runtime packages (verified from installed package manifests):
 
 | Package | Version | License |
 |---|---|---|
@@ -22,4 +22,4 @@ SonicDrop bundles and depends on the following open-source runtime packages (ver
 | `zustand` | `5.1.0` | MIT |
 | `zxing-wasm` | `3.1.8` | MIT |
 
-All runtime dependencies above are permissive (`MIT`, `Apache-2.0`, `ISC`) and compatible with SonicDrop's [MIT License](./LICENSE).
+All runtime dependencies above are permissive (`MIT`, `Apache-2.0`, `ISC`) and compatible with Trans's [MIT License](./LICENSE).
