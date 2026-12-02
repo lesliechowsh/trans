@@ -31,6 +31,18 @@
     <link rel="apple-touch-icon" sizes="152x152" href="./icons/apple-touch-icon-152.png" />
     <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
     <link rel="mask-icon" href="./safari-pinned-tab.svg" color="#3ee9d6" />
+    <script>
+      (function () {
+        var ua = navigator.userAgent || "";
+        var ios =
+          /iPhone|iPad|iPod/i.test(ua) ||
+          (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+        var standalone =
+          navigator.standalone === true ||
+          (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches);
+        if (ios && standalone) document.documentElement.dataset.iosStandalone = "true";
+      })();
+    </script>
     <title>光传 · 免网近场互传</title>
   </head>
   <body>
