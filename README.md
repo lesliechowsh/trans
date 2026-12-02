@@ -1,5 +1,7 @@
 # 声传 · SonicDrop 2.0
 
+[English](./README.en.md) | 简体中文
+
 在手机与电脑之间互传 **剪贴板文字、图片、文件、多文件打包** —— **不联网、不登录、无服务器、纯离线 PWA**。
 
 两种物理通道，共用同一套压缩 / 加密 / 喷泉码协议栈：
@@ -17,8 +19,9 @@ bun install
 bun run dev          # 本机 http://localhost:5173
 bun run dev:https    # 局域网 https（手机访问麦克风/摄像头必需）
 bun run build        # 生产构建（零 CDN、全量 WASM 本地自托管 + PWA 离线缓存）
-bun run e2e:dev      # 真实 dev:https 浏览器端到端校验（ego-browser）
-bun run verify       # 全量 10 道门禁（typecheck / lint / 单测与覆盖率 / 构建 / 产物与 vendor 校验 / dev:https E2E / 生产 E2E / 变异测试 / 自测 / 发行包检查）
+bun run e2e:dev      # 真实 dev:https 浏览器端到端校验（本机需安装 ego-browser）
+bun run verify:ci    # CI 8 道可移植门禁（typecheck / lint / 单测与覆盖率 / 构建 / 产物检查 / 变异测试 / 自测 / 发行包检查）
+bun run verify       # 全量 10 道门禁（在 verify:ci 基础上额外包含 dev:https 与生产 ego-browser 端到端校验）
 bun run verify:fast  # 快速门禁（跳过浏览器 E2E 与变异测试）
 bun run bench:compression  # 可复现的无损压缩算法基准测试（fflate vs brotli-wasm vs jpegxl/jpeg，校验 SHA-256 逐字节一致）
 ```

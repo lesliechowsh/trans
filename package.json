@@ -3,7 +3,29 @@
   "private": true,
   "version": "0.1.0",
   "license": "MIT",
-  "description": "SonicDrop — transfer clipboard, files and images between phone and computer over sound",
+  "description": "SonicDrop — offline-first PWA to transfer clipboard text, images, and files air-gapped over inaudible ultrasound or high-speed fountain QR",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/lesliechowsh/sonicdrop.git"
+  },
+  "homepage": "https://github.com/lesliechowsh/sonicdrop#readme",
+  "bugs": {
+    "url": "https://github.com/lesliechowsh/sonicdrop/issues"
+  },
+  "keywords": [
+    "pwa",
+    "offline",
+    "air-gap",
+    "ultrasound",
+    "ggwave",
+    "qr-code",
+    "raptorq",
+    "fountain-codes",
+    "file-transfer",
+    "brotli",
+    "jpegxl",
+    "wasm"
+  ],
   "type": "module",
   "scripts": {
     "dev": "vite --host",
@@ -21,6 +43,7 @@
     "selftest:verifier": "bun scripts/mutation-check.mjs --self-test",
     "verify": "bun scripts/verify.mjs",
     "verify:fast": "bun scripts/verify.mjs --fast",
+    "verify:ci": "bun scripts/verify.mjs --skip=dev-e2e,e2e",
     "dev:https": "HTTPS=1 vite --host",
     "bench:compression": "bun scripts/bench-compression.mjs"
   },
