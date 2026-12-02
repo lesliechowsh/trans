@@ -74,10 +74,10 @@ export default function App() {
   }, []);
 
   return (
-    <div className="relative min-h-dvh overflow-x-hidden">
+    <div className="relative min-h-dvh overflow-x-clip">
       <div
         aria-hidden="true"
-        className="ambient-orb -right-24 top-[-6rem] h-80 w-80 bg-[#3ee9d6]/20"
+        className="ambient-orb -right-24 top-6 h-80 w-80 bg-[#3ee9d6]/20"
       />
       <div
         aria-hidden="true"

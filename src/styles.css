@@ -20,8 +20,20 @@
 
 :root {
   color-scheme: dark;
+  --header-bar-h: 3.75rem;
+  --standalone-top-extra: 0px;
   --glow-sonic: rgba(62, 233, 214, 0.14);
   --glow-beacon: rgba(90, 169, 255, 0.12);
+}
+
+@media (display-mode: standalone) {
+  :root {
+    --standalone-top-extra: 6px;
+  }
+}
+
+html {
+  background-color: #07111f;
 }
 
 html,
@@ -364,7 +376,11 @@ body {
 }
 
 .safe-top {
-  padding-top: env(safe-area-inset-top);
+  padding-top: calc(env(safe-area-inset-top, 0px) + var(--standalone-top-extra));
+}
+
+.header-spacer {
+  height: calc(var(--header-bar-h) + env(safe-area-inset-top, 0px) + var(--standalone-top-extra) + 1px);
 }
 
 .safe-bottom {
