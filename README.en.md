@@ -2,7 +2,7 @@
 
 [简体中文](./README.md) | English
 
-**Live App (GitHub Pages HTTPS · Installable Offline PWA)**: <https://leslie.chow.sh/trans/>
+**Live App (GitHub Pages HTTPS · Installable Offline PWA)**: <https://lesliechowsh.github.io/trans/>
 
 Transfer **clipboard text, images, files, and multi-file bundles** between phone and computer — **zero network, zero login, zero cloud servers, pure offline-first optical QR PWA**.
 
@@ -35,7 +35,7 @@ bun run verify             # Full 10 gates (adds dev:https & production ego-brow
 bun run bench:compression  # Reproducible 17-format lossless compression & SHA-256 benchmark
 ```
 
-> Camera access requires a **secure context** (`localhost` or `https://`). Open the live hosted app at <https://leslie.chow.sh/trans/> or use `bun run dev:https` for LAN testing.
+> Camera access requires a **secure context** (`localhost` or `https://`). Open the live hosted app at <https://lesliechowsh.github.io/trans/> or use `bun run dev:https` for LAN testing.
 
 ---
 

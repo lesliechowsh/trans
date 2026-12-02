@@ -28,7 +28,7 @@ describe("pipeline/common-formats (end-to-end 100% bit-exact SHA-256 matrix)", (
   it("round-trips short text / OTP / URL / ZH+EN snippet with bit-exact integrity", async () => {
     const samples = [
       { label: "OTP", text: "482910", expectFraming: "static-qr" as const },
-      { label: "Short URL", text: "https://leslie.chow.sh/trans/?id=abc123", expectFraming: "static-qr" as const },
+      { label: "Short URL", text: "https://lesliechowsh.github.io/trans/?id=abc123", expectFraming: "static-qr" as const },
       {
         label: "ZH+EN snippet",
         text: "光传 Trans 测试：验证码 482910，会议室 B3-402，链接 https://meet.example.com/room/offline-sync-2026，请确认文档已同步并检查离线模式状态。Please verify SHA-256 checksum before saving.",

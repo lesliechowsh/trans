@@ -18,7 +18,7 @@ describe("unified optical send & paste flow", () => {
   it("fills textarea from clipboard paste button and detects URL subkind", async () => {
     const user = userEvent.setup();
     const clipboard = installClipboardMock({
-      readText: vi.fn().mockResolvedValue("https://leslie.chow.sh/trans/"),
+      readText: vi.fn().mockResolvedValue("https://lesliechowsh.github.io/trans/"),
     });
     render(<App />);
 
@@ -26,7 +26,7 @@ describe("unified optical send & paste flow", () => {
     await user.click(await screen.findByTestId("btn-paste-clipboard"));
 
     await waitFor(() =>
-      expect(screen.getByTestId("send-textarea")).toHaveValue("https://leslie.chow.sh/trans/"),
+      expect(screen.getByTestId("send-textarea")).toHaveValue("https://lesliechowsh.github.io/trans/"),
     );
     expect(clipboard.readText).toHaveBeenCalledTimes(1);
     expect(screen.getByText("链接")).toBeInTheDocument();

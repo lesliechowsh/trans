@@ -359,7 +359,7 @@ async function run() {
         timeout: 10_000,
         state: "visible",
       });
-      await page.fill("[data-testid=send-textarea]", "https://leslie.chow.sh/trans/?prod=static");
+      await page.fill("[data-testid=send-textarea]", "https://lesliechowsh.github.io/trans/?prod=static");
       await page.waitForTimeout(100);
       await assertNoTechJargon(page, "send-tab-optical-idle");
       await scrollToTestId(page, "btn-send");

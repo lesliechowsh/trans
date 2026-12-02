@@ -291,7 +291,7 @@ async function run() {
 
     // 3. Optical static QR fast-path in dev mode.
     await check("dev-optical-static-qr", async () => {
-      await page.fill("[data-testid=send-textarea]", "https://leslie.chow.sh/trans/?dev=static");
+      await page.fill("[data-testid=send-textarea]", "https://lesliechowsh.github.io/trans/?dev=static");
       await page.waitForTimeout(100);
       await assertNoTechJargon(page, "send-tab-optical-idle");
       await scrollToTestId(page, "btn-send");

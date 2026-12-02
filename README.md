@@ -2,7 +2,7 @@
 
 [English](./README.en.md) | 简体中文
 
-**在线即用（GitHub Pages 纯静态 HTTPS · 可直接装成离线 PWA）**：<https://leslie.chow.sh/trans/>
+**在线即用（GitHub Pages 纯静态 HTTPS · 可直接装成离线 PWA）**：<https://lesliechowsh.github.io/trans/>
 
 在手机与电脑之间互传 **剪贴板文字、图片、文件、多文件打包** —— **不联网、不登录、无服务器、纯离线极速光码 PWA**。
 
@@ -34,13 +34,13 @@ bun run verify:fast  # 快速门禁（跳过浏览器 E2E 与变异测试）
 bun run bench:compression  # 可复现的无损压缩算法基准测试（fflate vs brotli-wasm vs jpegxl/jpeg，校验 SHA-256 逐字节一致）
 ```
 
-> 摄像头仅在 **安全上下文**（`localhost` 或 `https://`）可用。手机直接访问线上地址 <https://leslie.chow.sh/trans/>，或用 `bun run dev:https` 进行局域网调试。
+> 摄像头仅在 **安全上下文**（`localhost` 或 `https://`）可用。手机直接访问线上地址 <https://lesliechowsh.github.io/trans/>，或用 `bun run dev:https` 进行局域网调试。
 
 ---
 
 ## 使用方式
 
-1. 两台设备均用浏览器打开光传（可访问 [leslie.chow.sh/trans](https://leslie.chow.sh/trans/) 或本地自部署，支持安装为桌面/手机 PWA 离线使用）。
+1. 两台设备均用浏览器打开光传（可访问 [lesliechowsh.github.io/trans](https://lesliechowsh.github.io/trans/) 或本地自部署，支持安装为桌面/手机 PWA 离线使用）。
 2. **发送（发送标签页）**：粘贴剪贴板、拖拽或选择图片/单个文件/多个文件，可选设置提取密码；点击发送自动按体积与屏幕宽度匹配最佳光码密度（短内容单帧秒传，大内容自适应喷泉码）。
 3. **接收（接收标签页）**：点击「开始扫码」对准发送端二维码，支持实时四角追踪、切换镜头与手电筒。
 4. 收到加密载荷时直接在卡片内输入口令解锁；所有载荷均通过 SHA-256 校验，支持一键复制文字/图片、打开链接、验证码高亮、单文件或 ZIP 包逐文件保存。

@@ -296,7 +296,7 @@ function loadCorpus(customJpegPath) {
   const jpegSample = loadSampleJpeg(customJpegPath, pngPath);
 
   const shortUrl = new TextEncoder().encode(
-    "https://leslie.chow.sh/trans/?id=9f8e7d6c5b4a&mode=offline&token=K8M2P9Q4R7",
+    "https://lesliechowsh.github.io/trans/?id=9f8e7d6c5b4a&mode=offline&token=K8M2P9Q4R7",
   );
   const shortSnippet = new TextEncoder().encode(
     "光传 Trans 测试：验证码 482910，会议室 B3-402，链接 https://meet.example.com/room/offline-sync-2026，请确认文档已同步并检查离线模式状态。Please verify SHA-256 checksum before saving.",
